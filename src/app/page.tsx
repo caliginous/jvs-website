@@ -76,11 +76,12 @@ async function getUpcomingEvents(): Promise<TesseraEvent[]> {
   try {
     const allEvents = await fetchTesseraEvents();
     
-    // Filter to only show upcoming events
+    // Filter to only show upcoming events. Drop events whose nextDate is null
+    // (no future dates) so the homepage never tries to render them.
+    const now = new Date();
     const upcomingEvents = allEvents.filter((event: TesseraEvent) => {
-      const eventDate = new Date(event.nextDate);
-      const now = new Date();
-      return eventDate > now;
+      if (!event.nextDate) return false;
+      return new Date(event.nextDate) > now;
     });
 
     // Return only the first 3 upcoming events

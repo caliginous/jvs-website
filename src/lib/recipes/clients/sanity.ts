@@ -194,15 +194,21 @@ export async function searchSanityRecipes(q: string): Promise<SanityRecipe[]> {
   }
 }
 
-// Cached wrappers with tags
-// Avoid caching the entire list; rely on page-level revalidate
-export async function getSanityRecipesCached() {
-  return await getSanityRecipes();
-}
+// Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
+// `/api/revalidate-recipes` calls revalidateTag('recipes') on Sanity changes.
+import { unstable_cache } from 'next/cache';
 
-export async function getSanityRecipeBySlugCached(slug: string) {
-  return await getSanityRecipeBySlug(slug);
-}
+export const getSanityRecipesCached = unstable_cache(
+  async () => getSanityRecipes(),
+  ['sanity-recipes-all'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
+
+export const getSanityRecipeBySlugCached = unstable_cache(
+  async (slug: string) => getSanityRecipeBySlug(slug),
+  ['sanity-recipe-by-slug'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
 
 // Update a recipe in Sanity
 export async function updateSanityRecipe(id: string, updates: Partial<SanityRecipe>): Promise<SanityRecipe | null> {

@@ -11,8 +11,9 @@ import type { Post } from '@/lib/types';
 import PortableTextRenderer from '@/components/PortableTextRenderer';
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
-// For static generation
-export const dynamic = 'force-dynamic';
+// ISR with on-demand invalidation. Changes in Sanity hit /api/revalidate-articles
+// which revalidates the tag + this path; otherwise the page refreshes hourly.
+export const revalidate = 3600;
 
 // Helper function to format date
 function formatDate(dateString: string): string {

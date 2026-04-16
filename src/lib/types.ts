@@ -223,33 +223,37 @@ export interface SearchResult {
 export interface TesseraEvent {
   id: number;
   title: string;
-  description?: string;
-  slug?: string;
-  url?: string;
-  nextDate: string;
-  minPrice: number;
-  seatType: 'free' | 'seatmap';
-  coverImage?: string;
-  venue?: TesseraVenue;
+  description?: string | null;
+  slug?: string | null;
+  url?: string | null;
+  /** ISO datetime of the next upcoming date, or `null` for events with no future dates. */
+  nextDate: string | null;
+  /** Minimum ticket price in pounds, or `null` when no ticket types are priced. */
+  minPrice: number | null;
+  /** Legacy seat-map discriminator — optional because the current API does not emit it. */
+  seatType?: 'free' | 'seatmap';
+  coverImage?: string | null;
+  venue?: TesseraVenue | null;
   ticketAvailability: TesseraTicketAvailability;
   categories: TesseraCategory[];
   hasAvailableTickets: boolean;
   isSoldOut: boolean;
   dates?: TesseraEventDate[];
-  
+
   // Compatibility properties for main application
-  stockQuantity?: number;  // Maps to ticketAvailability.available
-  available?: boolean;     // Maps to hasAvailableTickets
-  purchasable?: boolean;   // Maps to hasAvailableTickets && !isSoldOut
+  stockQuantity?: number;
+  available?: boolean;
+  purchasable?: boolean;
 }
 
 export interface TesseraEventDate {
   id: number;
-  date: string;
-  title: string;
-  totalTicketLimit: number;
-  ticketSaleStartDate: string;
-  ticketSaleEndDate: string;
+  /** ISO datetime, or `null` for undated slots. */
+  date: string | null;
+  title?: string | null;
+  totalTicketLimit?: number | null;
+  ticketSaleStartDate?: string | null;
+  ticketSaleEndDate?: string | null;
 }
 
 export interface TesseraVenue {

@@ -206,15 +206,48 @@ export async function getSanityArticleBySlug(slug: string): Promise<SanityArticl
   }
 }
 
-// Cached wrappers with tags for revalidation
-// Avoid caching entire large lists to prevent 2MB cache item warnings; fetch fresh with page-level revalidate
-export async function getSanityArticlesCached() {
-  return await getSanityArticles();
+// Minimal list projection — omits the full `content`, heavy author metadata, and
+// seo/wpRef blobs so list pages don't ship full article bodies through RSC
+// serialisation to the client.
+async function getSanityArticlesForList(): Promise<SanityArticle[]> {
+  try {
+    const query = `*[_type == "article" && status == "published"] | order(publishedAt desc) {
+      _id,
+      title,
+      slug,
+      excerpt,
+      featuredImage { asset-> { _id, url }, alt },
+      externalImageUrl,
+      author-> { _id, name, slug },
+      categories[]-> { _id, name, slug, color, icon },
+      tags,
+      publishedAt,
+      status,
+      _createdAt,
+      _updatedAt
+    }`;
+    return await sanityClient.fetch(query);
+  } catch (error) {
+    console.error('Error fetching Sanity articles (list):', error);
+    return [];
+  }
 }
 
-export async function getSanityArticleBySlugCached(slug: string) {
-  return await getSanityArticleBySlug(slug);
-}
+// Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
+// `/api/revalidate-articles` calls revalidateTag('articles') / revalidateTag(`article:${slug}`).
+import { unstable_cache } from 'next/cache';
+
+export const getSanityArticlesCached = unstable_cache(
+  async () => getSanityArticlesForList(),
+  ['sanity-articles-list'],
+  { tags: ['articles'], revalidate: 3600 }
+);
+
+export const getSanityArticleBySlugCached = unstable_cache(
+  async (slug: string) => getSanityArticleBySlug(slug),
+  ['sanity-article-by-slug'],
+  { tags: ['articles'], revalidate: 3600 }
+);
 
 // Fetch all authors
 export async function getSanityAuthors(): Promise<SanityAuthor[]> {
