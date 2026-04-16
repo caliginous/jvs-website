@@ -11,7 +11,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Stepper } from '@/components/ui/Stepper';
 import { OrderSummary, type OrderItem } from '@/components/ui/OrderSummary';
-import { getEventForCheckout, convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
+import { convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
+import type { EventProduct } from '@/lib/types';
 
 // We'll load Stripe dynamically after fetching the key
 let stripePromise: Promise<import('@stripe/stripe-js').Stripe | null> | null = null;
@@ -144,13 +145,14 @@ function CheckoutForm() {
       if (eventId && quantity) {
         setIsLoadingEvent(true);
         try {
-          const event = await getEventForCheckout(eventId);
-          if (event) {
-            const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
-            setCheckoutItems([checkoutItem]);
-          } else {
+          const res = await fetch(`/api/checkout/event/${encodeURIComponent(eventId)}`);
+          if (!res.ok) {
             router.push('/events');
+            return;
           }
+          const event: EventProduct = await res.json();
+          const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
+          setCheckoutItems([checkoutItem]);
         } catch (error) {
           console.error('Error fetching event for checkout:', error);
           router.push('/events');
