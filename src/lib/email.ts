@@ -6,7 +6,29 @@ interface EmailData {
   text: string;
 }
 
-export async function sendEmailViaMailgun(emailData: EmailData, env?: any): Promise<{ success: boolean; message?: string; error?: string }> {
+// Strict RFC 5322-ish email validation sufficient for header fields.
+const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
+
+function stripCrLf(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function isValidEmail(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  if (value.length > 254) return false;
+  if (/[\r\n]/.test(value)) return false;
+  return EMAIL_RE.test(value);
+}
+
+export async function sendEmailViaMailgun(emailData: EmailData, env?: any): Promise<{ success: boolean; message?: string; error?: string; messageId?: string }> {
+  // Validate and sanitise header-bound fields — refuse CR/LF and malformed addresses
+  // so user-supplied values (e.g. contact form `fromEmail`) can never inject headers.
+  if (!isValidEmail(emailData.fromEmail) || !isValidEmail(emailData.to)) {
+    return { success: false, error: 'Invalid email address' };
+  }
+  const safeFromName = stripCrLf(emailData.from || 'Contact Form').slice(0, 100);
+  const safeSubject = stripCrLf(emailData.subject || '(no subject)').slice(0, 200);
+
   try {
     // Get Mailgun API key from KV store (Cloudflare Workers) or environment variable (development)
     let mailgunApiKey: string | null = null;
@@ -35,11 +57,17 @@ export async function sendEmailViaMailgun(emailData: EmailData, env?: any): Prom
 
     console.log('Sending email via Mailgun EU region using direct HTTP...');
     
-    // Create form data using Web API FormData (works in Edge Runtime)
+    // Create form data using Web API FormData (works in Edge Runtime). Always send
+    // From as a fixed on-domain address; put the untrusted sender email in Reply-To.
+    const configuredFrom = (process.env.MAILGUN_FROM_ADDRESS || 'noreply@jvs.org.uk').trim();
+    const fromHeader = isValidEmail(configuredFrom)
+      ? `${safeFromName} <${configuredFrom}>`
+      : `JVS Website <noreply@jvs.org.uk>`;
+
     const formData = new FormData();
-    formData.append('from', `${emailData.from} <${emailData.fromEmail}>`);
+    formData.append('from', fromHeader);
     formData.append('to', emailData.to);
-    formData.append('subject', emailData.subject);
+    formData.append('subject', safeSubject);
     formData.append('text', emailData.text);
     formData.append('h:Reply-To', emailData.fromEmail);
 
@@ -59,7 +87,7 @@ export async function sendEmailViaMailgun(emailData: EmailData, env?: any): Prom
       console.error('Mailgun API request failed:', response.status, errorText);
       return {
         success: false,
-        error: `HTTP ${response.status}: ${errorText}`
+        error: `HTTP ${response.status}`
       };
     }
 

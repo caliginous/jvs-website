@@ -1,22 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath, revalidateTag } from 'next/cache';
+import { timingSafeEqualStrings } from '@/lib/timingSafe';
 
 export async function POST(req: NextRequest) {
+  const expected = process.env.REVALIDATE_STATIC_SECRET;
+  if (!expected) {
+    console.error('REVALIDATE_STATIC_SECRET is not configured');
+    return NextResponse.json({ ok: false, error: 'Server misconfigured' }, { status: 500 });
+  }
   const auth = req.headers.get('authorization') || '';
   const token = auth.replace(/^Bearer\s+/i, '');
-  const expected = process.env.REVALIDATE_STATIC_SECRET;
-  if (!expected || token !== expected) {
+  if (!timingSafeEqualStrings(token, expected)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
   }
 
-  let body: any = {};
+  let body: any;
   try {
     body = await req.json();
-  } catch {}
+  } catch {
+    return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
+  }
 
   const docType = body?._type || body?.type || '';
   const route: string | undefined = body?.route;
   const slug: string | undefined = body?.slug?.current || body?.slug;
+
+  if (!docType) {
+    return NextResponse.json({ ok: false, error: 'Missing _type' }, { status: 400 });
+  }
 
   try {
     switch (docType) {
@@ -52,19 +63,20 @@ export async function POST(req: NextRequest) {
         break;
       }
       default: {
-        // Unknown type: conservatively revalidate homepage
-        revalidatePath('/');
+        // Unknown type: do not blindly revalidate the homepage. Return 400 so the
+        // caller knows their webhook is misconfigured.
+        return NextResponse.json(
+          { ok: false, error: `Unknown _type: ${docType}` },
+          { status: 400 }
+        );
       }
     }
 
     return NextResponse.json({ ok: true, type: docType, route, slug });
   } catch (e: any) {
-    return NextResponse.json({ ok: false, error: e?.message || 'revalidate error' }, { status: 500 });
+    console.error('[revalidate-static] error:', e);
+    return NextResponse.json({ ok: false, error: 'revalidate error' }, { status: 500 });
   }
-}
-
-export async function GET() {
-  return NextResponse.json({ ok: true, msg: 'Use POST with Sanity webhook.' });
 }
 
 

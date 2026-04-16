@@ -187,19 +187,12 @@ function CheckoutForm() {
     setStripeError(null);
 
     try {
-      // Here you would typically:
-      // 1. Create a payment intent on your backend
-      // 2. Confirm the payment with Stripe
-      // 3. Handle success/error responses
-      
-      // For now, we'll simulate a successful payment
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      // Move to confirmation step
-      setCurrentStep(3);
-    } catch (error) {
-      console.error('Payment error:', error);
-      setStripeError('Payment failed. Please try again.');
+      // This checkout flow has been retired. Event ticket purchases go through the
+      // Tessera ticketing subdomain; shop purchases use /checkout-v2. Do NOT simulate
+      // success here — it would falsely tell users their card was charged.
+      setStripeError(
+        'Online checkout is temporarily unavailable. Please contact us to complete your order.'
+      );
     } finally {
       setIsProcessing(false);
     }

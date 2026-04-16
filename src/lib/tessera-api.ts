@@ -1,6 +1,11 @@
 import type { TesseraEvent } from './types';
 
-const TESSERA_API_BASE = 'https://tickets.jvs.org.uk/api';
+export const TESSERA_PUBLIC_ORIGIN = 'https://tickets.jvs.org.uk';
+
+const TESSERA_API_BASE = `${TESSERA_PUBLIC_ORIGIN}/api`;
+
+/** Bust this tag from `/api/revalidate-events` so marketing pages refetch Tessera JSON (cover images, etc.). */
+export const TESSERA_EVENTS_CACHE_TAG = 'tessera-events';
 
 export async function fetchTesseraEvents(): Promise<TesseraEvent[]> {
   try {
@@ -9,6 +14,10 @@ export async function fetchTesseraEvents(): Promise<TesseraEvent[]> {
       headers: {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
+      },
+      next: {
+        tags: [TESSERA_EVENTS_CACHE_TAG],
+        revalidate: 60,
       },
     });
 
@@ -32,6 +41,32 @@ export async function fetchTesseraEventById(id: number): Promise<TesseraEvent | 
     return event || null;
   } catch (error) {
     console.error('Error fetching event from Tessera API:', error);
+    return null;
+  }
+}
+
+/**
+ * Resolve an event from a URL segment: numeric id (main event or event-date id), or Tessera slug string.
+ */
+export async function resolveTesseraEventFromPathSegment(
+  segment: string
+): Promise<TesseraEvent | null> {
+  try {
+    const allEvents = await fetchTesseraEvents();
+    const n = parseInt(segment, 10);
+    if (!Number.isNaN(n)) {
+      let event = allEvents.find((e) => e.dates?.some((d) => d.id === n));
+      if (!event) {
+        event = allEvents.find((e) => e.id === n);
+      }
+      return event || null;
+    }
+    if (!segment.trim()) {
+      return null;
+    }
+    return allEvents.find((e) => e.slug === segment) || null;
+  } catch (error) {
+    console.error('Error resolving Tessera event from path segment:', error);
     return null;
   }
 }

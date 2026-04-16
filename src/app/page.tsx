@@ -11,6 +11,7 @@ import QuickNav from '@/components/QuickNav';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { decodeHtmlEntities } from '@/lib/utils';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import Link from 'next/link';
 
 // Fetch homepage articles from Sanity and return latest 3
@@ -190,7 +191,7 @@ export default async function HomePage() {
               {/* Description */}
               <div className="text-xl md:text-2xl mb-8 max-w-3xl mx-auto">
                 {heroSubtitle && (
-                  <div dangerouslySetInnerHTML={{ __html: heroSubtitle }} />
+                  <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(heroSubtitle) }} />
                 )}
               </div>
             </div>
@@ -289,7 +290,7 @@ export default async function HomePage() {
               className="text-lg text-neutral-700 mb-8 prose prose-lg mx-auto"
             >
               {aboutSectionContent ? (
-                <div dangerouslySetInnerHTML={{ __html: aboutSectionContent }} />
+                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(aboutSectionContent) }} />
               ) : (
                 <p>We are a community dedicated to exploring the intersection of Jewish values and veganism. Through events, education, and advocacy, we promote ethical eating, environmental stewardship, and compassionate living in line with Jewish traditions.</p>
               )}

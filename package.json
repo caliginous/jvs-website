@@ -36,6 +36,7 @@
     "graphql": "^16.9.0",
     "graphql-ws": "^5.16.0",
     "html2pdf.js": "^0.12.1",
+    "isomorphic-dompurify": "^3.9.0",
     "next": "15.4.10",
     "next-sanity": "^9.4.6",
     "openai": "^4.57.0",

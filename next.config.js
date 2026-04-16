@@ -1,24 +1,34 @@
 /** @type {import('next').NextConfig} */
+const resolvedSiteUrl =
+  process.env.NEXT_PUBLIC_SITE_URL
+  || (process.env.NEXT_PUBLIC_VERCEL_URL
+    ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}`
+    : undefined);
+
 const nextConfig = {
-  // Remove static export to allow dynamic features
   trailingSlash: false,
   images: {
-    unoptimized: true,
     remotePatterns: [
       { protocol: 'https', hostname: '**.vercel-storage.com' },
       { protocol: 'https', hostname: 'cdn.sanity.io' },
       { protocol: 'https', hostname: '**.sanity.io' },
       { protocol: 'https', hostname: '**.jvs.org.uk' },
+      { protocol: 'https', hostname: 'tickets.jvs.org.uk' },
+      { protocol: 'https', hostname: 'backend.jvs.org.uk' },
+      { protocol: 'https', hostname: 'secure.gravatar.com' },
+      { protocol: 'https', hostname: 'i0.wp.com' },
     ],
   },
+  // Surface lint + type errors in CI when CI=1, so broken builds don't ship.
+  // Set `SKIP_BUILD_CHECKS=1` locally if you need to iterate quickly.
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: process.env.SKIP_BUILD_CHECKS === '1',
   },
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: process.env.SKIP_BUILD_CHECKS === '1',
   },
   env: {
-    NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_VERCEL_URL ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}` : undefined,
+    NEXT_PUBLIC_SITE_URL: resolvedSiteUrl,
   },
 };
 

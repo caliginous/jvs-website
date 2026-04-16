@@ -110,13 +110,8 @@ export async function POST(request: NextRequest) {
     // Hardcoded to us4 - the datacenter for JVS Mailchimp account
     const mailchimpServerPrefix = (process.env.MAILCHIMP_SERVER_PREFIX || 'us4').trim();
 
-    // Debug logging
-    console.log('Mailchimp config:', { 
-      serverPrefix: mailchimpServerPrefix,
-      apiKeyLength: mailchimpApiKey.length,
-      apiKeyEndsWithNewline: mailchimpApiKey.endsWith('\n'),
-      apiKeyLast10Chars: mailchimpApiKey.slice(-10)
-    });
+    // Never log any portion of the API key. Only log non-sensitive config.
+    console.log('Mailchimp config ok:', { serverPrefix: mailchimpServerPrefix });
 
     if (!mailchimpApiKey) {
       console.error('Mailchimp API key missing');
@@ -209,10 +204,9 @@ export async function POST(request: NextRequest) {
 
   } catch (error) {
     console.error('Newsletter subscription error:', error);
-    
     return NextResponse.json(
-      { message: 'Subscription request received' },
-      { status: 200 }
+      { error: 'Subscription failed. Please try again later.' },
+      { status: 500 }
     );
   }
 }

@@ -9,6 +9,7 @@ import ArticleActionButtons from './ArticleActionButtons';
 import BackNavigation from '@/components/BackNavigation';
 import type { Post } from '@/lib/types';
 import PortableTextRenderer from '@/components/PortableTextRenderer';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
 // For static generation
 export const dynamic = 'force-dynamic';
@@ -187,7 +188,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
             {article.content ? (
               <div
                 className="content-links text-neutral-800 leading-relaxed [&_a]:text-accent-sky [&_a]:underline [&_a]:decoration-accent-sky [&_a]:decoration-2 [&_a:hover]:text-primary-500 [&_a:hover]:decoration-primary-500 [&_a]:transition-colors [&_a]:duration-200"
-                dangerouslySetInnerHTML={{ __html: article.content }}
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(article.content) }}
               />
             ) : (
               // If we ever pass Portable Text instead of HTML, render it fully
