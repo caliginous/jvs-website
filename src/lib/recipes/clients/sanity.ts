@@ -196,8 +196,6 @@ export async function searchSanityRecipes(q: string): Promise<SanityRecipe[]> {
 
 // Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
 // `/api/revalidate-recipes` calls revalidateTag('recipes') on Sanity changes.
-import { unstable_cache } from 'next/cache';
-
 export const getSanityRecipesCached = unstable_cache(
   async () => getSanityRecipes(),
   ['sanity-recipes-all'],

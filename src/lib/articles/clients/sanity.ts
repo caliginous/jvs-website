@@ -235,8 +235,6 @@ async function getSanityArticlesForList(): Promise<SanityArticle[]> {
 
 // Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
 // `/api/revalidate-articles` calls revalidateTag('articles') / revalidateTag(`article:${slug}`).
-import { unstable_cache } from 'next/cache';
-
 export const getSanityArticlesCached = unstable_cache(
   async () => getSanityArticlesForList(),
   ['sanity-articles-list'],
