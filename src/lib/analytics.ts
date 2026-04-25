@@ -2,7 +2,7 @@
 
 declare global {
   interface Window {
-    dataLayer: Record<string, unknown>[];
+    dataLayer: unknown[];
     gtag: (...args: any[]) => void;
   }
 }
@@ -26,7 +26,7 @@ export const pushToDataLayer = (event: Record<string, unknown>) => {
 const gtag = (...args: any[]) => {
   if (typeof window !== 'undefined') {
     window.dataLayer = window.dataLayer || [];
-    window.dataLayer.push(arguments);
+    window.dataLayer.push(args);
   }
 };
 

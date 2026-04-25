@@ -63,10 +63,12 @@ export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArt
   
   // Convert Sanity categories to WordPress format
   const categories = sanityArticle.categories ? {
-    nodes: sanityArticle.categories.map(cat => ({
-      name: cat.name,
-      slug: cat.slug.current,
-    }))
+    nodes: sanityArticle.categories
+      .filter((cat): cat is Extract<typeof cat, { name: string }> => 'name' in cat && 'slug' in cat)
+      .map(cat => ({
+        name: cat.name,
+        slug: cat.slug.current,
+      }))
   } : undefined;
 
   // Convert Sanity tags to WordPress format
@@ -78,7 +80,7 @@ export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArt
   } : undefined;
 
   // Convert Sanity author to WordPress format
-  const author = sanityArticle.author ? {
+  const author = sanityArticle.author && 'name' in sanityArticle.author ? {
     node: {
       name: sanityArticle.author.name,
     }
@@ -87,7 +89,7 @@ export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArt
   // Convert Sanity featured image to WordPress format
   const featuredImage = sanityArticle.featuredImage ? {
     node: {
-      sourceUrl: sanityArticle.externalImageUrl || sanityArticle.featuredImage.asset.url,
+      sourceUrl: sanityArticle.externalImageUrl || sanityArticle.featuredImage.asset.url || '',
       altText: sanityArticle.featuredImage.alt || sanityArticle.title,
     }
   } : undefined;

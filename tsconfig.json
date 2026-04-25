@@ -23,5 +23,5 @@
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules", "tessera-main", "**/__tests__/**", "**/*.test.ts", "**/*.test.tsx", ".next", "instructions", "workers", "list-database-data.ts", "restore-events-from-csv.ts"]
+  "exclude": ["node_modules", "tessera-main", "**/__tests__/**", "**/*.test.ts", "**/*.test.tsx", ".next", "instructions", "workers", "sanity-setup", "list-database-data.ts", "restore-events-from-csv.ts"]
 }

@@ -159,7 +159,7 @@ export async function getSanityRecipesByCategory(category: string): Promise<Sani
     const query = `*[_type == "recipe" && $category in categories] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { category });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { category } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by category:', e);
     return [];
@@ -173,7 +173,7 @@ export async function getSanityRecipesByTag(tag: string): Promise<SanityRecipe[]
     const query = `*[_type == "recipe" && $tag in tags] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { tag });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { tag } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by tag:', e);
     return [];
@@ -187,7 +187,7 @@ export async function searchSanityRecipes(q: string): Promise<SanityRecipe[]> {
     const query = `*[_type == "recipe" && (title match $m || pt::text(ingredients) match $m || pt::text(instructions) match $m)] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { m: `*${q}*` });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { m: `*${q}*` } as Record<string, unknown>);
   } catch (e) {
     console.error('Error searching recipes:', e);
     return [];
@@ -226,7 +226,7 @@ export async function updateSanityRecipe(id: string, updates: Partial<SanityReci
       .commit();
 
     console.log('Updated Sanity recipe:', id);
-    return result as SanityRecipe;
+    return result as unknown as SanityRecipe;
   } catch (error) {
     console.error('Error updating Sanity recipe:', error);
     return null;

@@ -39,8 +39,8 @@ function CheckoutV2Content() {
 
   useEffect(() => {
     const fetchEventData = async () => {
-      const eventId = searchParams.get('eventId');
-      const quantity = searchParams.get('quantity');
+      const eventId = searchParams?.get('eventId');
+      const quantity = searchParams?.get('quantity');
 
       if (eventId && quantity) {
         setIsLoadingEvent(true);

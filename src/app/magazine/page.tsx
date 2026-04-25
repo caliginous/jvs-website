@@ -48,12 +48,12 @@ async function getMagazines(params?: { q?: string; category?: string; tag?: stri
       _id, title, publishedAt, slug, coverImage, pdfFileUrl, summary, ocrText
     }`;
 
-    let docs = await client.fetch<any[]>(query, {
+    let docs = await client.fetch<any[]>(query as string, {
       m: q ? `*${q}*` : undefined,
       category,
       tag,
       year: year ? Number(year) : undefined,
-    });
+    } as Record<string, unknown>);
     if (!docs || docs.length === 0) {
       // Fallback via API route (ensures token-based access in all envs)
       const base =

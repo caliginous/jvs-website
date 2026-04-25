@@ -62,6 +62,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
     
     return null;
   };
+  const displayDate = getDisplayDate();
 
   const segment = event.slug ?? String(event.id);
   const unavailable = event.isSoldOut || !event.hasAvailableTickets;
@@ -106,7 +107,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
 
         {/* Event Date */}
         <p className="text-sm text-gray-600 mb-4 flex-shrink-0">
-          {getDisplayDate() ? formatDate(getDisplayDate()) : 'Date TBC'}
+          {displayDate ? formatDate(displayDate) : 'Date TBC'}
         </p>
 
         {/* CTA: sold-out still links to this site&apos;s event page (then waitlist on tickets) */}

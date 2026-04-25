@@ -44,11 +44,15 @@ async function getArticle(slug: string): Promise<Post | null> {
         excerpt: sanity.excerpt,
         content: contentHtml,
         date: sanity.publishedAt,
-        author: sanity.author ? { node: { name: sanity.author.name } } : undefined,
+        author: sanity.author && 'name' in sanity.author ? { node: { name: sanity.author.name } } : undefined,
         featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
-          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url, altText: sanity.featuredImage?.alt || sanity.title } }
+          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url || '', altText: sanity.featuredImage?.alt || sanity.title } }
           : undefined,
-        categories: sanity.categories ? { nodes: sanity.categories.map((c: any) => ({ name: c.name, slug: c.slug.current })) } : undefined,
+        categories: sanity.categories ? {
+          nodes: sanity.categories
+            .filter((c: any) => c?.name && c?.slug)
+            .map((c: any) => ({ name: c.name, slug: c.slug.current || c.slug }))
+        } : undefined,
         tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
       };
       console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);

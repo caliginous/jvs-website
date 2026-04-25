@@ -56,18 +56,16 @@ export interface SanityArticle {
   content: any[]; // Portable Text blocks
   featuredImage?: {
     asset: {
-      _ref: string;
+      _ref?: string;
+      _id?: string;
+      url?: string;
     };
     alt?: string;
     caption?: string;
   };
   externalImageUrl?: string;
-  author: {
-    _ref: string;
-  };
-  categories: Array<{
-    _ref: string;
-  }>;
+  author?: SanityAuthor | { _ref: string };
+  categories?: Array<SanityCategory | { _ref: string }>;
   tags?: string[];
   publishedAt: string;
   status: 'draft' | 'published' | 'archived';
@@ -383,7 +381,7 @@ export async function getSanityArticlesByTag(tag: string): Promise<SanityArticle
       _createdAt,
       _updatedAt
     }`;
-    return await sanityClient.fetch(query, { tag });
+    return await sanityClient.fetch(query as string, { tag } as Record<string, unknown>);
   } catch (error) {
     console.error(`Error fetching Sanity articles for tag ${tag}:`, error);
     return [];

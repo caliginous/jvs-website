@@ -59,6 +59,7 @@ export interface Post {
   eventVenue?: string;
   eventPrice?: string;
   isEvent?: boolean;
+  source?: 'wordpress' | 'sanity';
 }
 
 export interface EventFields {
@@ -138,6 +139,7 @@ export interface EventProduct {
   shortDescription?: string;
   featuredImageUrl?: string;
   coverImage?: string;
+  url?: string;
   eventDate: string;
   eventEndDate: string;
   eventVenue: string;
