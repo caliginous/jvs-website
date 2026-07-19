@@ -47,19 +47,30 @@ export async function POST(request: NextRequest) {
     const responseText = await response.text();
     console.log('WordPress response text (first 500 chars):', responseText.substring(0, 500));
     
-    // Check if we got a redirect to order received page
+    // Check if we got a redirect to order received page.
     if (response.status === 302 || response.status === 301) {
       const location = response.headers.get('location');
       console.log('Redirect location:', location);
-      
+
       if (location && location.includes('order-received')) {
-        // Success - redirect to our success page
-        console.log('Redirecting to success page');
         return NextResponse.redirect(new URL('/checkout/success', request.url));
       } else if (location) {
-        // Other redirect - follow it
-        console.log('Following redirect to:', location);
-        return NextResponse.redirect(new URL(location, request.url));
+        // Only follow redirects that stay within the configured WordPress host or on
+        // our own site. Anything else is rejected to prevent open-redirect abuse via
+        // a compromised or attacker-controlled upstream Location header.
+        let target: URL;
+        try {
+          target = new URL(location, checkoutUrl);
+        } catch {
+          return new NextResponse('Invalid redirect', { status: 502 });
+        }
+        const wpHost = new URL(checkoutUrl).host;
+        const selfHost = new URL(request.url).host;
+        if (target.host === wpHost || target.host === selfHost) {
+          return NextResponse.redirect(target);
+        }
+        console.warn('Blocked cross-origin checkout redirect to', target.host);
+        return new NextResponse('Blocked redirect to untrusted host', { status: 502 });
       }
     }
     
@@ -90,7 +101,6 @@ export async function POST(request: NextRequest) {
     
   } catch (error) {
     console.error('Checkout proxy error:', error);
-    console.error('Error stack:', error instanceof Error ? error.stack : 'No stack trace');
-    return new NextResponse(`Checkout processing failed: ${error instanceof Error ? error.message : 'Unknown error'}`, { status: 500 });
+    return new NextResponse('Checkout processing failed', { status: 500 });
   }
 } 

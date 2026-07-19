@@ -11,7 +11,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Stepper } from '@/components/ui/Stepper';
 import { OrderSummary, type OrderItem } from '@/components/ui/OrderSummary';
-import { getEventForCheckout, convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
+import { convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
+import type { EventProduct } from '@/lib/types';
 
 // We'll load Stripe dynamically after fetching the key
 let stripePromise: Promise<import('@stripe/stripe-js').Stripe | null> | null = null;
@@ -138,19 +139,20 @@ function CheckoutForm() {
 
   useEffect(() => {
     const fetchEventData = async () => {
-      const eventId = searchParams.get('eventId');
-      const quantity = searchParams.get('quantity');
+      const eventId = searchParams?.get('eventId');
+      const quantity = searchParams?.get('quantity');
 
       if (eventId && quantity) {
         setIsLoadingEvent(true);
         try {
-          const event = await getEventForCheckout(eventId);
-          if (event) {
-            const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
-            setCheckoutItems([checkoutItem]);
-          } else {
+          const res = await fetch(`/api/checkout/event/${encodeURIComponent(eventId)}`);
+          if (!res.ok) {
             router.push('/events');
+            return;
           }
+          const event: EventProduct = await res.json();
+          const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
+          setCheckoutItems([checkoutItem]);
         } catch (error) {
           console.error('Error fetching event for checkout:', error);
           router.push('/events');
@@ -187,19 +189,12 @@ function CheckoutForm() {
     setStripeError(null);
 
     try {
-      // Here you would typically:
-      // 1. Create a payment intent on your backend
-      // 2. Confirm the payment with Stripe
-      // 3. Handle success/error responses
-      
-      // For now, we'll simulate a successful payment
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      // Move to confirmation step
-      setCurrentStep(3);
-    } catch (error) {
-      console.error('Payment error:', error);
-      setStripeError('Payment failed. Please try again.');
+      // This checkout flow has been retired. Event ticket purchases go through the
+      // Tessera ticketing subdomain; shop purchases use /checkout-v2. Do NOT simulate
+      // success here — it would falsely tell users their card was charged.
+      setStripeError(
+        'Online checkout is temporarily unavailable. Please contact us to complete your order.'
+      );
     } finally {
       setIsProcessing(false);
     }

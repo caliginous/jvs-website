@@ -48,7 +48,7 @@ export class StripeService {
       }
 
       this.stripe = new Stripe(secretKey, {
-        apiVersion: '2024-12-18.acacia',
+        apiVersion: '2024-06-20',
         typescript: true,
       });
 
@@ -136,10 +136,9 @@ export class StripeService {
   }
 
   isTestMode(): boolean {
-    if (!this.stripe) {
-      return false;
-    }
-    return this.stripe.getApiField('secretKey')?.startsWith('sk_test_') || false;
+    // Avoid relying on Stripe internals (`getApiField`) which is not part of the
+    // public TypeScript surface in current stripe-node versions.
+    return (process.env.STRIPE_SECRET_KEY || '').startsWith('sk_test_');
   }
 
   getPublishableKey(env?: any): string | null {

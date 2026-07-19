@@ -9,9 +9,11 @@ import ArticleActionButtons from './ArticleActionButtons';
 import BackNavigation from '@/components/BackNavigation';
 import type { Post } from '@/lib/types';
 import PortableTextRenderer from '@/components/PortableTextRenderer';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
-// For static generation
-export const dynamic = 'force-dynamic';
+// ISR with on-demand invalidation. Changes in Sanity hit /api/revalidate-articles
+// which revalidates the tag + this path; otherwise the page refreshes hourly.
+export const revalidate = 3600;
 
 // Helper function to format date
 function formatDate(dateString: string): string {
@@ -42,11 +44,15 @@ async function getArticle(slug: string): Promise<Post | null> {
         excerpt: sanity.excerpt,
         content: contentHtml,
         date: sanity.publishedAt,
-        author: sanity.author ? { node: { name: sanity.author.name } } : undefined,
+        author: sanity.author && 'name' in sanity.author ? { node: { name: sanity.author.name } } : undefined,
         featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
-          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url, altText: sanity.featuredImage?.alt || sanity.title } }
+          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url || '', altText: sanity.featuredImage?.alt || sanity.title } }
           : undefined,
-        categories: sanity.categories ? { nodes: sanity.categories.map((c: any) => ({ name: c.name, slug: c.slug.current })) } : undefined,
+        categories: sanity.categories ? {
+          nodes: sanity.categories
+            .filter((c: any) => c?.name && c?.slug)
+            .map((c: any) => ({ name: c.name, slug: c.slug.current || c.slug }))
+        } : undefined,
         tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
       };
       console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
@@ -187,7 +193,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
             {article.content ? (
               <div
                 className="content-links text-neutral-800 leading-relaxed [&_a]:text-accent-sky [&_a]:underline [&_a]:decoration-accent-sky [&_a]:decoration-2 [&_a:hover]:text-primary-500 [&_a:hover]:decoration-primary-500 [&_a]:transition-colors [&_a]:duration-200"
-                dangerouslySetInnerHTML={{ __html: article.content }}
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(article.content) }}
               />
             ) : (
               // If we ever pass Portable Text instead of HTML, render it fully

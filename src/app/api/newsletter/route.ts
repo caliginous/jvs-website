@@ -1,57 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  EVENTS_AUDIENCE_ID,
+  NEWSLETTER_AUDIENCE_ID,
+  subscribeToMailchimpList,
+} from '@/lib/mailchimp';
 
 export const runtime = 'edge';
-
-// Mailchimp Audience IDs
-const NEWSLETTER_AUDIENCE_ID = '77ab04b46d';
-const EVENTS_AUDIENCE_ID = '425c97ec23';
-
-async function subscribeToList(
-  email: string, 
-  listId: string, 
-  listName: string,
-  mailchimpApiKey: string,
-  mailchimpServerPrefix: string
-): Promise<{ success: boolean; alreadySubscribed: boolean; error?: string }> {
-  const mailchimpUrl = `https://${mailchimpServerPrefix}.api.mailchimp.com/3.0/lists/${listId}/members`;
-  
-  console.log(`Mailchimp ${listName} URL:`, mailchimpUrl);
-  
-  const mailchimpData = {
-    email_address: email,
-    status: 'pending', // Double opt-in - Mailchimp sends confirmation email
-    tags: ['website', 'footer-signup'],
-    merge_fields: {
-      SOURCE: 'Website Footer'
-    }
-  };
-
-  try {
-    const response = await fetch(mailchimpUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Basic ${btoa(`anystring:${mailchimpApiKey}`)}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(mailchimpData),
-    });
-
-    const responseData = await response.json();
-    console.log(`Mailchimp ${listName} response:`, response.status, responseData);
-
-    if (response.ok) {
-      return { success: true, alreadySubscribed: false };
-    } else if (response.status === 400 && responseData.title === 'Member Exists') {
-      return { success: true, alreadySubscribed: true };
-    } else {
-      console.error(`Mailchimp ${listName} subscription failed:`, responseData);
-      return { success: false, alreadySubscribed: false, error: responseData.detail || 'Unknown error' };
-    }
-  } catch (error) {
-    console.error(`Error subscribing to ${listName}:`, error);
-    return { success: false, alreadySubscribed: false, error: error instanceof Error ? error.message : 'Unknown error' };
-  }
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -104,64 +58,32 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Get Mailchimp configuration from environment variables
-    // Trim all env vars to remove any trailing whitespace/newlines
-    const mailchimpApiKey = (process.env.MAILCHIMP_API_KEY || '').trim();
-    // Hardcoded to us4 - the datacenter for JVS Mailchimp account
-    const mailchimpServerPrefix = (process.env.MAILCHIMP_SERVER_PREFIX || 'us4').trim();
-
-    // Debug logging
-    console.log('Mailchimp config:', { 
-      serverPrefix: mailchimpServerPrefix,
-      apiKeyLength: mailchimpApiKey.length,
-      apiKeyEndsWithNewline: mailchimpApiKey.endsWith('\n'),
-      apiKeyLast10Chars: mailchimpApiKey.slice(-10)
-    });
-
-    if (!mailchimpApiKey) {
-      console.error('Mailchimp API key missing');
-      
-      // Fallback: Log the subscription for manual processing
-      console.log('NEWSLETTER SUBSCRIPTION (fallback):', {
-        email,
-        subscribeNewsletter,
-        subscribeEvents,
-        timestamp: new Date().toISOString(),
-        source: 'website_footer'
-      });
-      
-      return NextResponse.json(
-        { message: 'Subscription request received' },
-        { status: 200 }
-      );
-    }
-
     // Track results for each list
     const results: { list: string; success: boolean; alreadySubscribed: boolean }[] = [];
 
     // Subscribe to Newsletter list if selected
     if (subscribeNewsletter) {
       console.log('Subscribing to Newsletter:', { email, listId: NEWSLETTER_AUDIENCE_ID });
-      const newsletterResult = await subscribeToList(
+      const newsletterResult = await subscribeToMailchimpList({
         email,
-        NEWSLETTER_AUDIENCE_ID,
-        'Newsletter',
-        mailchimpApiKey,
-        mailchimpServerPrefix
-      );
+        listId: NEWSLETTER_AUDIENCE_ID,
+        listName: 'Newsletter',
+        source: 'Website Footer',
+        tags: ['website', 'footer-signup'],
+      });
       results.push({ list: 'Newsletter', ...newsletterResult });
     }
 
     // Subscribe to Events list if selected
     if (subscribeEvents) {
       console.log('Subscribing to Events:', { email, listId: EVENTS_AUDIENCE_ID });
-      const eventsResult = await subscribeToList(
+      const eventsResult = await subscribeToMailchimpList({
         email,
-        EVENTS_AUDIENCE_ID,
-        'Events',
-        mailchimpApiKey,
-        mailchimpServerPrefix
-      );
+        listId: EVENTS_AUDIENCE_ID,
+        listName: 'Events',
+        source: 'Website Footer',
+        tags: ['website', 'footer-signup'],
+      });
       results.push({ list: 'Event Updates', ...eventsResult });
     }
 
@@ -209,10 +131,9 @@ export async function POST(request: NextRequest) {
 
   } catch (error) {
     console.error('Newsletter subscription error:', error);
-    
     return NextResponse.json(
-      { message: 'Subscription request received' },
-      { status: 200 }
+      { error: 'Subscription failed. Please try again later.' },
+      { status: 500 }
     );
   }
 }

@@ -23,9 +23,9 @@ function ContactPageContent() {
   const { infoEmail, loading: emailLoading } = useEmailSettings();
 
   useEffect(() => {
-    if (searchParams.get('success') === 'true') {
+    if (searchParams?.get('success') === 'true') {
       setSubmitStatus('success');
-    } else if (searchParams.get('error')) {
+    } else if (searchParams?.get('error')) {
       setSubmitStatus('error');
       const errorType = searchParams.get('error');
       if (errorType === 'missing-fields') {

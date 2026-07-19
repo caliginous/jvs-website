@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { revalidatePath, revalidateTag } from 'next/cache'
+import { timingSafeEqualStrings } from '@/lib/timingSafe'
 
-export const runtime = 'edge'
+export const runtime = 'nodejs'
 
 export async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
     const expected = process.env.REVALIDATE_MAGAZINES_SECRET
-    if (!expected || authHeader !== `Bearer ${expected}`) {
+    if (!expected) {
+      console.error('REVALIDATE_MAGAZINES_SECRET is not configured')
+      return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 })
+    }
+    const authHeader = request.headers.get('authorization') ?? ''
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length) : ''
+    if (!timingSafeEqualStrings(token, expected)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 

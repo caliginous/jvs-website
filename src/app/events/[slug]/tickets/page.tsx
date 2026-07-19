@@ -1,19 +1,5 @@
 import { redirect } from 'next/navigation';
-import { fetchTesseraEventById } from '@/lib/tessera-api';
-
-async function getEvent(id: string) {
-  try {
-    const eventId = parseInt(id);
-    if (isNaN(eventId)) {
-      return null;
-    }
-    
-    return await fetchTesseraEventById(eventId);
-  } catch (error) {
-    console.error('Error fetching event:', error);
-    return null;
-  }
-}
+import { resolveTesseraEventFromPathSegment } from '@/lib/tessera-api';
 
 interface TicketPageProps {
   params: Promise<{ slug: string }>;
@@ -21,13 +7,17 @@ interface TicketPageProps {
 
 export default async function TicketPage({ params }: TicketPageProps) {
   const { slug } = await params;
-  const event = await getEvent(slug);
+  const event = await resolveTesseraEventFromPathSegment(slug);
 
   if (!event) {
     // If event not found, redirect to events page
     redirect('/events');
   }
 
-  // Redirect to the tickets.jvs.org.uk subdomain for ticket purchase
-  redirect(`https://tickets.jvs.org.uk/booking/${event.id}`);
+  // Redirect to the tickets.jvs.org.uk subdomain for ticket purchase. Tessera's
+  // booking route is keyed by eventDateId (not the parent event id), so always use
+  // the first date id when available — matching the event-card CTA in
+  // `src/components/TesseraEventCard.tsx`.
+  const dateId = event.dates?.[0]?.id ?? event.id;
+  redirect(`https://tickets.jvs.org.uk/booking/${dateId}`);
 } 

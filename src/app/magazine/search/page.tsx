@@ -54,9 +54,21 @@ export default function MagazineSearchPage() {
     });
   };
 
+  // Escape HTML from the untrusted snippet, then re-introduce a single allowed
+  // <mark> → styled <span> transformation. This avoids trusting whatever the
+  // search API returns as safe HTML.
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const highlightSnippet = (snippet: string) => {
-    return snippet.replace(
-      /<mark>(.*?)<\/mark>/g,
+    const safe = escapeHtml(snippet);
+    return safe.replace(
+      /&lt;mark&gt;(.*?)&lt;\/mark&gt;/g,
       '<span class="bg-yellow-200 font-semibold">$1</span>'
     );
   };

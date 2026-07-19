@@ -40,7 +40,16 @@ async function getRecipe(slug: string): Promise<Recipe | null> {
     const sanity = await getSanityRecipeBySlug(slug);
     if (!sanity) return null;
 
-    const imageUrl = (sanity as any).externalImageUrl || (sanity.featuredImage ? `https://cdn.sanity.io/images/${process.env.SANITY_PROJECT_ID}/${process.env.SANITY_DATASET}/${sanity.featuredImage.asset._ref.replace('image-', '').replace('-jpg', '.jpg').replace('-png', '.png')}` : undefined);
+    const assetRef = sanity.featuredImage?.asset?._ref;
+    const imageUrl =
+      (sanity as any).externalImageUrl ||
+      sanity.featuredImage?.asset?.url ||
+      (assetRef
+        ? `https://cdn.sanity.io/images/${process.env.SANITY_PROJECT_ID}/${process.env.SANITY_DATASET}/${assetRef
+            .replace('image-', '')
+            .replace('-jpg', '.jpg')
+            .replace('-png', '.png')}`
+        : undefined);
 
     const recipe: Recipe = {
       id: sanity._id,
@@ -186,11 +195,11 @@ export default async function RecipePage({ params }: { params: Promise<{ slug: s
         </div>
 
         {/* Featured Image */}
-        {(recipe.featuredImage || recipe.featuredImageUrl) && (
+        {recipe.featuredImageUrl && (
           <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
             <div className="relative w-full h-64 md:h-96 rounded-lg overflow-hidden">
               <img
-                src={recipe.featuredImage || recipe.featuredImageUrl}
+                src={recipe.featuredImageUrl}
                 alt={recipe.title}
                 className="w-full h-full object-cover"
                 loading="lazy"

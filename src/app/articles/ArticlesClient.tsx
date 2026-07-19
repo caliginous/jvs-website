@@ -52,9 +52,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const currentSearchParams = searchParams ?? new URLSearchParams();
+  const currentPathname = pathname ?? '/articles';
 
-  const [searchTerm, setSearchTerm] = useState<string>(searchParams.get('q') || '');
-  const [selectedCategory, setSelectedCategory] = useState<string>(searchParams.get('category') || '');
+  const [searchTerm, setSearchTerm] = useState<string>(currentSearchParams.get('q') || '');
+  const [selectedCategory, setSelectedCategory] = useState<string>(currentSearchParams.get('category') || '');
   const [displayCount, setDisplayCount] = useState(50); // Increased from 20 to 50
   
   // Debug logging
@@ -152,11 +154,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
   const hasMoreArticles = displayCount < filteredArticles.length;
 
   const updateUrl = (q: string, category: string) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(currentSearchParams.toString());
     if (q) params.set('q', q); else params.delete('q');
     if (category) params.set('category', category); else params.delete('category');
     const qs = params.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    router.replace(qs ? `${currentPathname}?${qs}` : currentPathname, { scroll: false });
   };
 
   const handleCategoryClick = (category: string) => {

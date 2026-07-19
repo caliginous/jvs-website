@@ -39,39 +39,44 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validate Turnstile token (skip for plain form submissions as they won't have it)
-    if (!turnstileToken && !isFormSubmission) {
+    // Always require a valid Turnstile token regardless of content type. Both the JSON
+    // fetch path and the plain HTML form path must include the token field.
+    if (!turnstileToken) {
+      if (isFormSubmission) {
+        return NextResponse.redirect(new URL('/contact?error=verification-required', request.url));
+      }
       return NextResponse.json(
         { error: 'Please complete the security verification' },
         { status: 400 }
       );
     }
 
-    // Verify Turnstile token with Cloudflare (only if token provided)
-    if (turnstileToken) {
-      const turnstileResponse = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          secret: process.env.TURNSTILE_SECRET_KEY,
-          response: turnstileToken,
-        }),
-      });
-
-      const turnstileResult = await turnstileResponse.json();
-
-      if (!turnstileResult.success) {
-        console.error('Turnstile verification failed:', turnstileResult);
-        if (isFormSubmission) {
-          return NextResponse.redirect(new URL('/contact?error=verification-failed', request.url));
-        }
-        return NextResponse.json(
-          { error: 'Security verification failed. Please try again.' },
-          { status: 400 }
-        );
+    if (!process.env.TURNSTILE_SECRET_KEY) {
+      console.error('TURNSTILE_SECRET_KEY is not configured');
+      if (isFormSubmission) {
+        return NextResponse.redirect(new URL('/contact?error=server-error', request.url));
       }
+      return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
+    }
+
+    const turnstileResponse = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        secret: process.env.TURNSTILE_SECRET_KEY,
+        response: turnstileToken,
+      }),
+    });
+    const turnstileResult = await turnstileResponse.json();
+    if (!turnstileResult.success) {
+      console.error('Turnstile verification failed');
+      if (isFormSubmission) {
+        return NextResponse.redirect(new URL('/contact?error=verification-failed', request.url));
+      }
+      return NextResponse.json(
+        { error: 'Security verification failed. Please try again.' },
+        { status: 400 }
+      );
     }
 
     // Create email content

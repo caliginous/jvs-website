@@ -5,9 +5,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@apollo/client';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { getEventForCheckout, convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
+import { convertEventToCheckoutItem, type CheckoutItem } from '@/lib/checkout';
 import { ADD_TO_CART, GET_CART } from '@/lib/queries';
 import { wpClient } from '@/lib/wpClient';
+import type { EventProduct } from '@/lib/types';
 
 interface CheckoutForm {
   firstName: string;
@@ -38,19 +39,22 @@ function CheckoutV2Content() {
 
   useEffect(() => {
     const fetchEventData = async () => {
-      const eventId = searchParams.get('eventId');
-      const quantity = searchParams.get('quantity');
+      const eventId = searchParams?.get('eventId');
+      const quantity = searchParams?.get('quantity');
 
       if (eventId && quantity) {
         setIsLoadingEvent(true);
         try {
-          const event = await getEventForCheckout(eventId);
-          if (event) {
-            const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
-            setCheckoutItems([checkoutItem]);
-          } else {
+          // Fetch from the server-only Route Handler so Apollo / wpClient stays
+          // out of any module graph this file touches directly.
+          const res = await fetch(`/api/checkout/event/${encodeURIComponent(eventId)}`);
+          if (!res.ok) {
             router.push('/events');
+            return;
           }
+          const event: EventProduct = await res.json();
+          const checkoutItem = convertEventToCheckoutItem(event, parseInt(quantity));
+          setCheckoutItems([checkoutItem]);
         } catch (error) {
           console.error('Error fetching event for checkout:', error);
           router.push('/events');

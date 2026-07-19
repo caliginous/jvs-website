@@ -159,7 +159,7 @@ export async function getSanityRecipesByCategory(category: string): Promise<Sani
     const query = `*[_type == "recipe" && $category in categories] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { category });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { category } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by category:', e);
     return [];
@@ -173,7 +173,7 @@ export async function getSanityRecipesByTag(tag: string): Promise<SanityRecipe[]
     const query = `*[_type == "recipe" && $tag in tags] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { tag });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { tag } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by tag:', e);
     return [];
@@ -187,22 +187,26 @@ export async function searchSanityRecipes(q: string): Promise<SanityRecipe[]> {
     const query = `*[_type == "recipe" && (title match $m || pt::text(ingredients) match $m || pt::text(instructions) match $m)] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { m: `*${q}*` });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { m: `*${q}*` } as Record<string, unknown>);
   } catch (e) {
     console.error('Error searching recipes:', e);
     return [];
   }
 }
 
-// Cached wrappers with tags
-// Avoid caching the entire list; rely on page-level revalidate
-export async function getSanityRecipesCached() {
-  return await getSanityRecipes();
-}
+// Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
+// `/api/revalidate-recipes` calls revalidateTag('recipes') on Sanity changes.
+export const getSanityRecipesCached = unstable_cache(
+  async () => getSanityRecipes(),
+  ['sanity-recipes-all'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
 
-export async function getSanityRecipeBySlugCached(slug: string) {
-  return await getSanityRecipeBySlug(slug);
-}
+export const getSanityRecipeBySlugCached = unstable_cache(
+  async (slug: string) => getSanityRecipeBySlug(slug),
+  ['sanity-recipe-by-slug'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
 
 // Update a recipe in Sanity
 export async function updateSanityRecipe(id: string, updates: Partial<SanityRecipe>): Promise<SanityRecipe | null> {
@@ -222,7 +226,7 @@ export async function updateSanityRecipe(id: string, updates: Partial<SanityReci
       .commit();
 
     console.log('Updated Sanity recipe:', id);
-    return result as SanityRecipe;
+    return result as unknown as SanityRecipe;
   } catch (error) {
     console.error('Error updating Sanity recipe:', error);
     return null;

@@ -4,10 +4,30 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import Link from 'next/link';
 import type { TesseraEvent } from '@/lib/types';
-import { fetchTesseraEventById, fetchTesseraEvents } from '@/lib/tessera-api';
+import {
+  fetchTesseraEvents,
+  resolveTesseraEventFromPathSegment,
+  TESSERA_PUBLIC_ORIGIN,
+} from '@/lib/tessera-api';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
 // Revalidate individual event pages every hour
 export const revalidate = 3600;
+
+/** Strip tags for meta description (Tessera stores HTML in `description`). */
+function plainTextFromHtml(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+}
 
 // Helper function to check if event is upcoming
 function isUpcoming(dateString: string): boolean {
@@ -32,27 +52,8 @@ function formatDate(dateString: string): string {
   }).format(date);
 }
 
-async function getEvent(id: string): Promise<TesseraEvent | null> {
-  try {
-    const eventId = parseInt(id);
-    if (isNaN(eventId)) {
-      return null;
-    }
-    
-    // First try to find by event date ID
-    const allEvents = await fetchTesseraEvents();
-    let event = allEvents.find(e => e.dates?.some(d => d.id === eventId));
-    
-    // If not found by date ID, try by main event ID
-    if (!event) {
-      event = allEvents.find(e => e.id === eventId);
-    }
-    
-    return event || null;
-  } catch (error) {
-    console.error('Error fetching event:', error);
-    return null;
-  }
+async function getEvent(segment: string): Promise<TesseraEvent | null> {
+  return resolveTesseraEventFromPathSegment(segment);
 }
 
 // Generate metadata for social sharing (Open Graph / Twitter Cards)
@@ -68,7 +69,9 @@ export async function generateMetadata({ params }: EventPageProps): Promise<Meta
   }
   
   const title = event.title;
-  const description = event.description || `Join us for ${event.title} - a JVS event`;
+  const description = event.description
+    ? plainTextFromHtml(event.description)
+    : `Join us for ${event.title} - a JVS event`;
   const url = `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk'}/events/${slug}`;
   
   // Use cover image from event, or fall back to a default
@@ -109,7 +112,11 @@ export async function generateStaticParams() {
     events.forEach((event) => {
       // Add main event ID
       params.push({ slug: event.id.toString() });
-      
+
+      if (event.slug) {
+        params.push({ slug: event.slug });
+      }
+
       // Add event date IDs
       if (event.dates) {
         event.dates.forEach((date) => {
@@ -281,8 +288,13 @@ export default async function EventPage({ params }: EventPageProps) {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
                     <div className="flex-1">
-                      <h3 className="font-semibold text-gray-900 mb-3 text-lg">About This Event</h3>
-                      <p className="text-gray-600 text-lg leading-relaxed">{event.description}</p>
+                                           <h3 className="font-semibold text-gray-900 mb-3 text-lg">About This Event</h3>
+                      <div className="prose prose-lg max-w-none text-gray-600 prose-headings:text-gray-900">
+                        <div
+                          className="content-links leading-relaxed [&_a]:text-sky-600 [&_a]:underline [&_a:hover]:text-primary-600"
+                          dangerouslySetInnerHTML={{ __html: sanitizeHtml(event.description) }}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -335,12 +347,16 @@ export default async function EventPage({ params }: EventPageProps) {
                   
                   {/* Always show Purchase Tickets button for events with tickets */}
                   {event.isSoldOut ? (
-                    <span className="inline-flex items-center justify-center px-8 py-4 bg-gray-400 text-gray-600 rounded-lg font-semibold cursor-not-allowed">
+                    <a
+                      href={`${TESSERA_PUBLIC_ORIGIN}/events/${event.slug ?? slug}`}
+                      className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
+                      style={{ backgroundColor: '#1f4d1a', color: 'white' }}
+                    >
                       <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
                       </svg>
-                      Sold Out
-                    </span>
+                      Join waitlist
+                    </a>
                   ) : (
                     <Link
                       href={`/events/${slug}/tickets`}

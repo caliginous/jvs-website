@@ -38,7 +38,8 @@ export default async function EventsPage() {
     // Get the actual date for comparison (use nextDate or first date from dates array)
     const getEventDate = (event: TesseraEvent) => {
       if (event.nextDate) return new Date(event.nextDate);
-      if (event.dates && event.dates.length > 0) return new Date(event.dates[0].date);
+      const firstDate = event.dates?.[0]?.date;
+      if (firstDate) return new Date(firstDate);
       return new Date(0); // Fallback for events with no date
     };
     

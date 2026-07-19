@@ -34,9 +34,11 @@ export default function RecipeClient({ initialRecipes }: RecipeClientProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const currentSearchParams = searchParams ?? new URLSearchParams();
+  const currentPathname = pathname ?? '/recipes';
 
-  const [searchTerm, setSearchTerm] = useState<string>(searchParams.get('q') || '');
-  const [selectedCategory, setSelectedCategory] = useState<string>(searchParams.get('category') || '');
+  const [searchTerm, setSearchTerm] = useState<string>(currentSearchParams.get('q') || '');
+  const [selectedCategory, setSelectedCategory] = useState<string>(currentSearchParams.get('category') || '');
   const [displayCount, setDisplayCount] = useState(20); // Show 20 recipes initially
   const [recipes, setRecipes] = useState<Recipe[]>(initialRecipes || []);
 
@@ -135,11 +137,11 @@ export default function RecipeClient({ initialRecipes }: RecipeClientProps) {
   const hasMoreRecipes = displayCount < filteredRecipes.length;
 
   const updateUrl = (q: string, category: string) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(currentSearchParams.toString());
     if (q) params.set('q', q); else params.delete('q');
     if (category) params.set('category', category); else params.delete('category');
     const qs = params.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    router.replace(qs ? `${currentPathname}?${qs}` : currentPathname, { scroll: false });
   };
 
   const handleCategoryClick = (category: string) => {
@@ -248,9 +250,9 @@ export default function RecipeClient({ initialRecipes }: RecipeClientProps) {
               <div key={recipe.id} className="bg-white rounded-lg shadow-md overflow-hidden hover:shadow-lg transition-shadow duration-300">
                 {/* Featured Image */}
                 <div className="relative h-48 overflow-hidden">
-                  {(recipe.featuredImage || recipe.featuredImageUrl) ? (
+                  {recipe.featuredImageUrl ? (
                     <Image
-                      src={recipe.featuredImage || recipe.featuredImageUrl}
+                      src={recipe.featuredImageUrl}
                       alt={recipe.title}
                       fill
                       className="object-cover"

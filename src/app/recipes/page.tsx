@@ -106,6 +106,6 @@ export default async function RecipesPage({ searchParams }: { searchParams?: { q
   );
 } 
 
-// Ensure this page renders on-demand so runtime fallbacks and API data are used
-export const dynamic = 'force-dynamic';
-export const revalidate = 0;
+// ISR with tag-based invalidation — /api/revalidate-recipes busts both the tag
+// and this path on Sanity changes, so there's no need for `force-dynamic`.
+export const revalidate = 3600;
