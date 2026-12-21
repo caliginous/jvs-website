@@ -223,6 +223,8 @@ export default async function EventPage({ params, searchParams }: EventPageProps
     nowMs,
     hasSlugCollision,
   });
+  const selectedSummaryUnavailable =
+    !requestedOtherDate && (event.isSoldOut || !event.hasAvailableTickets);
 
   // Parse ticket types for display (nextDate summary only — never applied to a different occurrence)
   const ticketTypes = requestedOtherDate ? [] : event.categories || [];
@@ -436,6 +438,20 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                 </div>
               )}
 
+              {selectedSummaryUnavailable &&
+                !canJoinWaitlist &&
+                !isPastOccurrence &&
+                !needsOccurrenceChooser &&
+                !hasNoBookableDates && (
+                <div className="mb-8 rounded-lg border border-gray-200 bg-gray-50 p-6">
+                  <p className="font-medium text-gray-800">
+                    {event.isSoldOut
+                      ? 'This session is currently sold out.'
+                      : 'Tickets are not currently available for this session.'}
+                  </p>
+                </div>
+              )}
+
               {/* Action Buttons */}
               <div className="mt-8 pt-8 border-t border-gray-200">
                 <div className="flex flex-col sm:flex-row gap-4">
@@ -466,7 +482,8 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                     >
                       Join waitlist
                     </a>
-                  ) : bookingTarget.kind === 'event-url' || bookingTarget.kind === 'booking' ? (
+                  ) : !selectedSummaryUnavailable &&
+                    (bookingTarget.kind === 'event-url' || bookingTarget.kind === 'booking') ? (
                     <a
                       href={bookingTarget.href}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
