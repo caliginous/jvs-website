@@ -1,14 +1,15 @@
 import { redirect } from 'next/navigation';
 import {
   getTesseraBookingTarget,
+  getTesseraEventPageHref,
+  isOccurrenceBookable,
   isRequestedDateDifferentFromNext,
   resolveTesseraEventTargetFromPathSegment,
-  TESSERA_PUBLIC_ORIGIN,
 } from '@/lib/tessera-api';
 
 interface TicketPageProps {
   params: Promise<{ slug: string }>;
-  searchParams?: Promise<{ date?: string; kind?: string }>;
+  searchParams?: Promise<{ date?: string | string[]; kind?: string | string[] }>;
 }
 
 export default async function TicketPage({ params, searchParams }: TicketPageProps) {
@@ -29,19 +30,19 @@ export default async function TicketPage({ params, searchParams }: TicketPagePro
 
   const { event, requestedDateId } = resolved;
 
-  // When an explicit occurrence differs from the feed's unique nextDate summary,
-  // send the buyer directly to that occurrence on Tessera so Tessera displays
-  // its live availability and waitlist status.
-  if (
-    requestedDateId != null &&
-    isRequestedDateDifferentFromNext(event, requestedDateId)
-  ) {
-    redirect(`${TESSERA_PUBLIC_ORIGIN}/booking/${requestedDateId}`);
+  if (requestedDateId != null) {
+    const requestedOccurrence = event.dates?.find((d) => d.id === requestedDateId);
+    if (!isOccurrenceBookable(requestedOccurrence)) {
+      redirect(getTesseraEventPageHref(event, { dateId: requestedDateId }));
+    }
+    if (isRequestedDateDifferentFromNext(event, requestedDateId)) {
+      const target = getTesseraBookingTarget(event, requestedDateId);
+      redirect(target.href);
+    }
   }
 
   if (event.isSoldOut || !event.hasAvailableTickets) {
-    const safeSegment = encodeURIComponent(event.slug ?? String(event.id));
-    redirect(`/events/${safeSegment}`);
+    redirect(getTesseraEventPageHref(event));
   }
 
   const target = getTesseraBookingTarget(event, requestedDateId);

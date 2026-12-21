@@ -7,8 +7,11 @@ import {
   fetchTesseraEvents,
   findUniqueNextDateEntry,
   getTesseraBookingTarget,
+  getTesseraShareUrl,
   hasAmbiguousNextDate,
+  isOccurrenceBookable,
   isRequestedDateDifferentFromNext,
+  isValidOccurrenceDate,
   resolveTesseraEventTargetFromPathSegment,
   TESSERA_PUBLIC_ORIGIN,
 } from '@/lib/tessera-api';
@@ -80,7 +83,7 @@ function getSelectedOccurrenceDate(
 
 interface EventPageProps {
   params: Promise<{ slug: string }>;
-  searchParams?: Promise<{ date?: string; kind?: string }>;
+  searchParams?: Promise<{ date?: string | string[]; kind?: string | string[]; [key: string]: string | string[] | undefined }>;
 }
 
 // Generate metadata for social sharing (Open Graph / Twitter Cards)
@@ -105,7 +108,7 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
     };
   }
 
-  const { event, requestedDateId } = resolved;
+  const { event, requestedDateId, explicitParentKind } = resolved;
   const selectedDate = getSelectedOccurrenceDate(event, requestedDateId);
   const formattedSelectedDate = selectedDate ? formatDate(selectedDate) : null;
   const title = formattedSelectedDate ? `${event.title} - ${formattedSelectedDate}` : event.title;
@@ -115,7 +118,11 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
   const description = formattedSelectedDate
     ? `${formattedSelectedDate} — ${baseDescription}`
     : baseDescription;
-  const url = `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk'}/events/${encodeURIComponent(slug)}`;
+  const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk';
+  const url = getTesseraShareUrl(siteOrigin, slug, {
+    dateId: requestedDateId,
+    explicitParentKind,
+  });
 
   const ogImage = event.coverImage || `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk'}/images/jvs-og-default.jpg`;
 
@@ -234,8 +241,11 @@ export default async function EventPage({ params, searchParams }: EventPageProps
   const isPastOccurrence = hasSelectedDate && !isEventUpcoming;
 
   const bookingTarget = getTesseraBookingTarget(event, requestedDateId);
+  const bookableOccurrences = (event.dates ?? []).filter((d) => isOccurrenceBookable(d));
   const needsOccurrenceChooser =
-    !requestedOtherDate && bookingTarget.kind === 'chooser' && (event.dates?.length ?? 0) > 0;
+    !requestedOtherDate && bookingTarget.kind === 'chooser' && bookableOccurrences.length > 0;
+  const hasNoBookableDates =
+    !requestedOtherDate && bookingTarget.kind === 'non-bookable';
 
   // Parse ticket types for display (nextDate summary only — never applied to a different occurrence)
   const ticketTypes = requestedOtherDate ? [] : event.categories || [];
@@ -393,26 +403,49 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                 <div className="mb-8 rounded-lg border border-gray-200 bg-gray-50 p-6">
                   <h3 className="text-lg font-semibold text-gray-900 mb-3">Select a date</h3>
                   <p className="text-gray-600 mb-4">
-                    Choose the exact session you wish to book on Tessera:
+                    Choose the exact upcoming session you wish to book on Tessera:
                   </p>
                   <div className="space-y-3">
-                    {(event.dates ?? []).map((occurrence) => (
-                      <a
-                        key={occurrence.id}
-                        href={`${TESSERA_PUBLIC_ORIGIN}/booking/${occurrence.id}`}
-                        className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-green-600"
-                      >
-                        <span className="block font-semibold text-gray-900">
-                          {occurrence.title || `Session ${occurrence.id}`}
-                        </span>
-                        {isValidDateString(occurrence.date) && (
+                    {(event.dates ?? []).map((occurrence) => {
+                      const label = occurrence.title || `Session ${occurrence.id}`;
+                      const validDate = isValidOccurrenceDate(occurrence.date);
+                      if (!isOccurrenceBookable(occurrence)) {
+                        return (
+                          <div
+                            key={occurrence.id}
+                            className="block rounded-lg border border-gray-200 bg-gray-100 p-4 text-gray-500"
+                          >
+                            <span className="block font-semibold text-gray-700">{label}</span>
+                            <span className="mt-1 block text-sm">
+                              {validDate
+                                ? `${formatDate(occurrence.date as string)} (Unavailable / passed)`
+                                : 'Date TBC (Not yet bookable)'}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <a
+                          key={occurrence.id}
+                          href={`${TESSERA_PUBLIC_ORIGIN}/booking/${occurrence.id}`}
+                          className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-green-600"
+                        >
+                          <span className="block font-semibold text-gray-900">{label}</span>
                           <span className="mt-1 block text-sm text-gray-600">
-                            {formatDate(occurrence.date)}
+                            {formatDate(occurrence.date as string)}
                           </span>
-                        )}
-                      </a>
-                    ))}
+                        </a>
+                      );
+                    })}
                   </div>
+                </div>
+              )}
+
+              {hasNoBookableDates && !isPastOccurrence && (
+                <div className="mb-8 rounded-lg border border-gray-200 bg-gray-50 p-6">
+                  <p className="font-medium text-gray-800">
+                    There are no upcoming bookable dates for this event right now.
+                  </p>
                 </div>
               )}
 

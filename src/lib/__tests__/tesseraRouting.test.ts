@@ -182,7 +182,7 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
   it('never treats missing dates, missing nextDate, invalid timestamps, or inconsistent single date as confirmed booking', () => {
     const noDates = makeEvent({ id: 77, slug: 'undated', nextDate: null, dates: [] });
     expect(getTesseraBookingTarget(noDates)).toEqual({
-      kind: 'chooser',
+      kind: 'non-bookable',
       href: '/events/undated',
     });
 
@@ -221,7 +221,7 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
 
     const noSlug = makeEvent({ id: 81, slug: null, nextDate: null, dates: [] });
     expect(getTesseraBookingTarget(noSlug)).toEqual({
-      kind: 'chooser',
+      kind: 'non-bookable',
       href: '/events/81?kind=event',
     });
   });

@@ -65,9 +65,16 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
   const displayDate = getDisplayDate();
 
   const unavailable = event.isSoldOut || !event.hasAvailableTickets;
-  const href = unavailable
-    ? getTesseraEventPageHref(event)
-    : event.url || getTesseraBookingTarget(event).href;
+  const bookingTarget = getTesseraBookingTarget(event);
+  // Never let event.url bypass occurrence disambiguation or eligibility checks.
+  const href = unavailable ? getTesseraEventPageHref(event) : bookingTarget.href;
+  const ctaLabel = unavailable
+    ? 'Sold out — details & waitlist'
+    : bookingTarget.kind === 'booking'
+      ? 'Get Tickets'
+      : bookingTarget.kind === 'chooser'
+        ? 'Choose date'
+        : 'View details';
 
   return (
     <div className="bg-white rounded-lg shadow-lg overflow-hidden hover:shadow-xl transition-shadow duration-300 h-full flex flex-col">
@@ -119,7 +126,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
                 : 'bg-green-600 hover:bg-green-700 text-white'
             }`}
           >
-            {unavailable ? 'Sold out — details & waitlist' : 'Get Tickets'}
+            {ctaLabel}
           </Link>
         </div>
       </div>

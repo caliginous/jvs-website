@@ -10,6 +10,8 @@ export const TESSERA_EVENTS_CACHE_TAG = 'tessera-events';
 const FETCH_TIMEOUT_MS = 6000;
 const FETCH_RETRIES = 1;
 
+export type QueryParamValue = string | string[] | null | undefined;
+
 async function fetchWithTimeoutAndRetry(
   url: string,
   init: RequestInit,
@@ -89,6 +91,7 @@ export interface TesseraEventCandidate {
 export interface ResolvedTesseraEvent {
   event: TesseraEvent;
   requestedDateId: number | null;
+  explicitParentKind: boolean;
   ambiguous: boolean;
   candidates: TesseraEvent[];
   candidateMatches: TesseraEventCandidate[];
@@ -96,7 +99,46 @@ export interface ResolvedTesseraEvent {
 
 export type TesseraBookingTarget =
   | { kind: 'booking'; dateId: number; href: string }
-  | { kind: 'chooser'; href: string };
+  | { kind: 'chooser'; href: string }
+  | { kind: 'non-bookable'; href: string };
+
+export type TesseraOccurrence = NonNullable<TesseraEvent['dates']>[number];
+
+function parseDateParam(value: QueryParamValue): number | null | 'invalid' {
+  if (Array.isArray(value)) return 'invalid';
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return 'invalid';
+  if (!/^\d+$/.test(trimmed)) return 'invalid';
+  return Number(trimmed);
+}
+
+function parseKindParam(value: QueryParamValue): 'event' | null | 'invalid' {
+  if (Array.isArray(value)) return 'invalid';
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return 'invalid';
+  return trimmed === 'event' ? 'event' : 'invalid';
+}
+
+/** True when a date string parses to a valid timestamp. */
+export function isValidOccurrenceDate(
+  dateString: string | null | undefined,
+): dateString is string {
+  if (!dateString || typeof dateString !== 'string') return false;
+  return !Number.isNaN(Date.parse(dateString));
+}
+
+/** Centralised occurrence eligibility check shared across cards, pages, choosers, and ticket routes. */
+export function isOccurrenceBookable(
+  occurrence: TesseraOccurrence | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!occurrence || !isValidOccurrenceDate(occurrence.date)) {
+    return false;
+  }
+  return Date.parse(occurrence.date) > nowMs;
+}
 
 /** Build an unambiguous internal event URL that preserves occurrence or parent identity. */
 export function getTesseraEventPageHref(
@@ -114,26 +156,44 @@ export function getTesseraEventPageHref(
 }
 
 /**
+ * Build a shareable / canonical event URL that preserves selected occurrence or
+ * parent disambiguation while excluding tracking and unrelated query parameters.
+ */
+export function getTesseraShareUrl(
+  siteOrigin: string,
+  slug: string,
+  options?: { dateId?: number | null; explicitParentKind?: boolean },
+): string {
+  const base = `${siteOrigin.replace(/\/$/, '')}/events/${encodeURIComponent(slug)}`;
+  const params = new URLSearchParams();
+  if (options?.dateId != null) {
+    params.set('date', String(options.dateId));
+  } else if (options?.explicitParentKind) {
+    params.set('kind', 'event');
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+/**
  * Return the single occurrence matching `event.nextDate`, or null when missing,
  * invalid, or ambiguous (multiple occurrences sharing the same timestamp).
  */
-export function findUniqueNextDateEntry(event: TesseraEvent) {
-  if (!event.nextDate || !event.dates?.length) return null;
+export function findUniqueNextDateEntry(event: TesseraEvent): TesseraOccurrence | null {
+  if (!isValidOccurrenceDate(event.nextDate) || !event.dates?.length) return null;
   const targetMs = Date.parse(event.nextDate);
-  if (Number.isNaN(targetMs)) return null;
   const matches = event.dates.filter(
-    (d) => d.date != null && !Number.isNaN(Date.parse(d.date)) && Date.parse(d.date) === targetMs,
+    (d) => isValidOccurrenceDate(d.date) && Date.parse(d.date) === targetMs,
   );
   return matches.length === 1 ? matches[0] : null;
 }
 
 /** True when `event.nextDate` matches more than one occurrence timestamp. */
 export function hasAmbiguousNextDate(event: TesseraEvent): boolean {
-  if (!event.nextDate || !event.dates?.length) return false;
+  if (!isValidOccurrenceDate(event.nextDate) || !event.dates?.length) return false;
   const targetMs = Date.parse(event.nextDate);
-  if (Number.isNaN(targetMs)) return false;
   const matches = event.dates.filter(
-    (d) => d.date != null && !Number.isNaN(Date.parse(d.date)) && Date.parse(d.date) === targetMs,
+    (d) => isValidOccurrenceDate(d.date) && Date.parse(d.date) === targetMs,
   );
   return matches.length > 1;
 }
@@ -150,18 +210,23 @@ export function isRequestedDateDifferentFromNext(
 
 /**
  * Compute a safe booking destination for an event. Never substitutes the parent
- * event id as a booking date id, never guesses among duplicate timestamps, and
+ * event id as a booking date id, never guesses among duplicate timestamps,
  * never treats an inconsistent single date without a matching nextDate as
- * confirmed. Falls back to the on-site event chooser page when ambiguous.
+ * confirmed, and never offers booking links for past, missing, or invalid dates.
  */
 export function getTesseraBookingTarget(
   event: TesseraEvent,
   requestedDateId?: number | null,
+  nowMs: number = Date.now(),
 ): TesseraBookingTarget {
-  if (
-    requestedDateId != null &&
-    event.dates?.some((d) => d.id === requestedDateId)
-  ) {
+  if (requestedDateId != null) {
+    const requestedOccurrence = event.dates?.find((d) => d.id === requestedDateId);
+    if (!isOccurrenceBookable(requestedOccurrence, nowMs)) {
+      return {
+        kind: 'non-bookable',
+        href: getTesseraEventPageHref(event, { dateId: requestedDateId }),
+      };
+    }
     return {
       kind: 'booking',
       dateId: requestedDateId,
@@ -170,7 +235,7 @@ export function getTesseraBookingTarget(
   }
 
   const nextEntry = findUniqueNextDateEntry(event);
-  if (nextEntry) {
+  if (nextEntry && isOccurrenceBookable(nextEntry, nowMs)) {
     return {
       kind: 'booking',
       dateId: nextEntry.id,
@@ -178,75 +243,67 @@ export function getTesseraBookingTarget(
     };
   }
 
+  const hasAnyBookableDate = (event.dates ?? []).some((d) => isOccurrenceBookable(d, nowMs));
+  if (hasAnyBookableDate) {
+    return {
+      kind: 'chooser',
+      href: getTesseraEventPageHref(event),
+    };
+  }
+
   return {
-    kind: 'chooser',
+    kind: 'non-bookable',
     href: getTesseraEventPageHref(event),
   };
 }
 
 /**
  * Resolve an event (and any explicitly requested occurrence id) from a URL
- * segment plus optional query disambiguators (`date`, `kind`). Exact full slugs
- * are always matched before purely numeric IDs, and collisions between a parent
- * event ID and another event's date ID are flagged as ambiguous with
- * non-looping candidate hrefs that preserve the exact matched occurrence.
+ * segment plus optional query disambiguators (`date`, `kind`). Validates the
+ * complete event/occurrence association, rejects malformed or repeated params,
+ * honours explicit `kind=event` disambiguation even against numeric slugs,
+ * and preserves exact slug precedence when `kind` is absent.
  */
 export async function resolveTesseraEventTargetFromPathSegment(
   segment: string,
-  options?: { date?: string | null; kind?: string | null },
+  options?: { date?: QueryParamValue; kind?: QueryParamValue },
 ): Promise<ResolvedTesseraEvent | null> {
   const trimmed = segment.trim();
   if (!trimmed) {
     return null;
   }
 
-  const rawDate = options?.date?.trim() || null;
-  const explicitDateId = rawDate && /^\d+$/.test(rawDate) ? Number(rawDate) : null;
-  const explicitParentKind = options?.kind === 'event';
+  const parsedDate = parseDateParam(options?.date);
+  if (parsedDate === 'invalid') {
+    return null;
+  }
+
+  const parsedKind = parseKindParam(options?.kind);
+  if (parsedKind === 'invalid') {
+    return null;
+  }
+
+  const explicitDateId = parsedDate;
+  const explicitParentKind = parsedKind === 'event';
 
   try {
     const allEvents = await fetchTesseraEvents();
 
-    // 1. Exact full slug match always wins over numeric parsing.
-    const slugMatch = allEvents.find((e) => e.slug === trimmed);
-    if (slugMatch) {
-      if (explicitDateId != null && !slugMatch.dates?.some((d) => d.id === explicitDateId)) {
+    // Explicit `kind=event` always targets parent ID when segment is numeric
+    // (even if another event has a matching numeric slug).
+    if (explicitParentKind && /^\d+$/.test(trimmed)) {
+      const parentId = Number(trimmed);
+      const targetEvent = allEvents.find((e) => e.id === parentId);
+      if (!targetEvent) {
         return null;
       }
-      return {
-        event: slugMatch,
-        requestedDateId: explicitDateId,
-        ambiguous: false,
-        candidates: [slugMatch],
-        candidateMatches: [
-          {
-            event: slugMatch,
-            matchKind: explicitDateId != null ? 'date' : 'slug',
-            matchedDateId: explicitDateId,
-            href: getTesseraEventPageHref(slugMatch, { dateId: explicitDateId }),
-          },
-        ],
-      };
-    }
-
-    // 2. Otherwise only strict unsigned integers may match numeric IDs.
-    if (!/^\d+$/.test(trimmed)) {
-      return null;
-    }
-
-    const numericId = Number(trimmed);
-    const dateMatches = allEvents.filter((e) => e.dates?.some((d) => d.id === numericId));
-    const parentMatches = allEvents.filter((e) => e.id === numericId);
-
-    // Disambiguated follow-up: user explicitly selected parent event (`?kind=event`).
-    if (explicitParentKind && parentMatches.length === 1) {
-      const targetEvent = parentMatches[0];
       if (explicitDateId != null && !targetEvent.dates?.some((d) => d.id === explicitDateId)) {
         return null;
       }
       return {
         event: targetEvent,
         requestedDateId: explicitDateId,
+        explicitParentKind: true,
         ambiguous: false,
         candidates: [targetEvent],
         candidateMatches: [
@@ -260,28 +317,64 @@ export async function resolveTesseraEventTargetFromPathSegment(
       };
     }
 
-    // Disambiguated follow-up: user explicitly selected occurrence (`?date=<id>`).
-    if (explicitDateId != null) {
-      const byExplicitDate = allEvents.filter((e) =>
-        e.dates?.some((d) => d.id === explicitDateId),
-      );
-      if (byExplicitDate.length === 1) {
-        const targetEvent = byExplicitDate[0];
-        return {
-          event: targetEvent,
-          requestedDateId: explicitDateId,
-          ambiguous: false,
-          candidates: [targetEvent],
-          candidateMatches: [
-            {
-              event: targetEvent,
-              matchKind: 'date',
-              matchedDateId: explicitDateId,
-              href: getTesseraEventPageHref(targetEvent, { dateId: explicitDateId }),
-            },
-          ],
-        };
+    // Ordinary exact full slug precedence when `kind=event` was not requested.
+    const slugMatch = allEvents.find((e) => e.slug === trimmed);
+    if (slugMatch) {
+      if (explicitDateId != null && !slugMatch.dates?.some((d) => d.id === explicitDateId)) {
+        return null;
       }
+      return {
+        event: slugMatch,
+        requestedDateId: explicitDateId,
+        explicitParentKind: false,
+        ambiguous: false,
+        candidates: [slugMatch],
+        candidateMatches: [
+          {
+            event: slugMatch,
+            matchKind: explicitDateId != null ? 'date' : 'slug',
+            matchedDateId: explicitDateId,
+            href: getTesseraEventPageHref(slugMatch, { dateId: explicitDateId }),
+          },
+        ],
+      };
+    }
+
+    // Reject non-numeric segments that did not match a full slug.
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+
+    const numericId = Number(trimmed);
+    const dateMatches = allEvents.filter((e) => e.dates?.some((d) => d.id === numericId));
+    const parentMatches = allEvents.filter((e) => e.id === numericId);
+
+    // If an explicit `?date=` was supplied with a numeric segment, require that
+    // the event matched by this segment actually owns that exact date id.
+    if (explicitDateId != null) {
+      const associatedEvents = Array.from(
+        new Map([...dateMatches, ...parentMatches].map((e) => [e.id, e])).values(),
+      ).filter((e) => e.dates?.some((d) => d.id === explicitDateId));
+
+      if (associatedEvents.length !== 1) {
+        return null;
+      }
+      const targetEvent = associatedEvents[0];
+      return {
+        event: targetEvent,
+        requestedDateId: explicitDateId,
+        explicitParentKind: false,
+        ambiguous: false,
+        candidates: [targetEvent],
+        candidateMatches: [
+          {
+            event: targetEvent,
+            matchKind: 'date',
+            matchedDateId: explicitDateId,
+            href: getTesseraEventPageHref(targetEvent, { dateId: explicitDateId }),
+          },
+        ],
+      };
     }
 
     const candidateMatches: TesseraEventCandidate[] = [];
@@ -327,6 +420,7 @@ export async function resolveTesseraEventTargetFromPathSegment(
     return {
       event: primary,
       requestedDateId: dateMatches.length > 0 ? numericId : null,
+      explicitParentKind: false,
       ambiguous: candidates.length > 1,
       candidates,
       candidateMatches,

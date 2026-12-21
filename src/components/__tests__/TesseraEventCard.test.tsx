@@ -35,15 +35,23 @@ const baseAvailability: TesseraEvent['ticketAvailability'] = {
   isLowStock: false,
 };
 
-describe('R1-01 TesseraEventCard booking link consistency', () => {
-  it('links to nextDate occurrence rather than past dates[0]', () => {
+describe('R1-01/R1-07 TesseraEventCard booking link safety with populated event.url', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-21T12:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('links to unique upcoming nextDate occurrence rather than past dates[0]', () => {
     render(
       <TesseraEventCard
         event={{
           id: 10,
           title: 'Friday Night Dinner',
           slug: 'dinner',
-          url: null,
+          url: `${TESSERA_PUBLIC_ORIGIN}/events/dinner`,
           nextDate: '2026-12-28T19:00:00.000Z',
           minPrice: 18,
           coverImage: null,
@@ -66,14 +74,44 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
     );
   });
 
-  it('uses on-site chooser URL instead of parent event id when dates are missing', () => {
+  it('does NOT let populated event.url bypass on-site chooser when timestamps collide', () => {
+    render(
+      <TesseraEventCard
+        event={{
+          id: 88,
+          title: 'Duplicate Timestamp Gala',
+          slug: 'gala',
+          url: `${TESSERA_PUBLIC_ORIGIN}/events/gala`,
+          nextDate: '2027-03-10T19:00:00.000Z',
+          minPrice: 20,
+          coverImage: null,
+          venue: null,
+          ticketAvailability: baseAvailability,
+          categories: [],
+          hasAvailableTickets: true,
+          isSoldOut: false,
+          dates: [
+            { id: 901, title: 'Main Hall', date: '2027-03-10T19:00:00.000Z' },
+            { id: 902, title: 'Garden Room', date: '2027-03-10T19:00:00.000Z' },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('link', { name: /choose date|view details/i })).toHaveAttribute(
+      'href',
+      '/events/gala',
+    );
+  });
+
+  it('does NOT let populated event.url offer booking when dates are missing or all past', () => {
     render(
       <TesseraEventCard
         event={{
           id: 77,
           title: 'Undated Workshop',
           slug: 'undated-workshop',
-          url: null,
+          url: `${TESSERA_PUBLIC_ORIGIN}/events/undated-workshop`,
           nextDate: null,
           minPrice: 0,
           coverImage: null,
@@ -87,7 +125,7 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
       />,
     );
 
-    expect(screen.getByRole('link', { name: /get tickets/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /view details|choose date/i })).toHaveAttribute(
       'href',
       '/events/undated-workshop',
     );
