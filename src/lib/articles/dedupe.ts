@@ -1,7 +1,6 @@
-import type { Post } from '@/lib/types';
 import type { SanityArticle } from './clients/sanity';
 
-// Unified article interface that works with both WordPress and Sanity data
+// Unified article interface backed by Sanity CMS
 export interface UnifiedArticle {
   id: string;
   title: string;
@@ -33,28 +32,9 @@ export interface UnifiedArticle {
       slug: string;
     }>;
   };
-  source: 'wordpress' | 'sanity';
+  source: 'sanity';
   createdAt?: string;
   updatedAt?: string;
-}
-
-// Normalize WordPress article to unified format
-export function normalizeWordPressArticle(wordpressArticle: Post): UnifiedArticle {
-  return {
-    id: wordpressArticle.id,
-    title: wordpressArticle.title,
-    slug: wordpressArticle.slug,
-    excerpt: wordpressArticle.excerpt,
-    content: wordpressArticle.content,
-    date: wordpressArticle.date,
-    author: wordpressArticle.author,
-    featuredImage: wordpressArticle.featuredImage,
-    categories: wordpressArticle.categories,
-    tags: wordpressArticle.tags,
-    source: 'wordpress',
-    createdAt: wordpressArticle.date,
-    updatedAt: wordpressArticle.date,
-  };
 }
 
 // Normalize Sanity article to unified format
@@ -191,46 +171,6 @@ export function convertPortableTextToHtml(blocks: any[]): string {
     
     return '';
   }).join('');
-}
-
-// Deduplicate articles from WordPress and Sanity
-export function deduplicateArticles(wordpressArticles: Post[], sanityArticles: SanityArticle[]): UnifiedArticle[] {
-  const normalizedWordPress = wordpressArticles.map(normalizeWordPressArticle);
-  const normalizedSanity = sanityArticles.map(normalizeSanityArticle);
-  
-  // Create a map to track articles by slug
-  const articleMap = new Map<string, UnifiedArticle>();
-  
-  // Add WordPress articles first (they have priority)
-  normalizedWordPress.forEach(article => {
-    articleMap.set(article.slug, article);
-  });
-  
-  // Add Sanity articles, but only if they don't conflict with WordPress articles
-  normalizedSanity.forEach(article => {
-    if (!articleMap.has(article.slug)) {
-      articleMap.set(article.slug, article);
-    } else {
-      // If there's a conflict, check if the Sanity article is newer
-      const existing = articleMap.get(article.slug)!;
-      const existingDate = new Date(existing.updatedAt || existing.date);
-      const sanityDate = new Date(article.updatedAt || article.date);
-      
-      if (sanityDate > existingDate) {
-        articleMap.set(article.slug, article);
-      }
-    }
-  });
-  
-  // Convert map back to array and sort by date (newest first)
-  const deduplicatedArticles = Array.from(articleMap.values());
-  deduplicatedArticles.sort((a, b) => {
-    const dateA = new Date(a.date);
-    const dateB = new Date(b.date);
-    return dateB.getTime() - dateA.getTime();
-  });
-  
-  return deduplicatedArticles;
 }
 
 // Get unique categories from all articles

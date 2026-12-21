@@ -1,8 +1,4 @@
-// Feature flags for the article system
-// These control whether Sanity articles are enabled and aggregated with WordPress articles
-
-// Enable article aggregation (combining WordPress and Sanity articles)
-export const AGGREGATION_ENABLED = true;
+// Feature flags for the article system (Sanity is the sole website CMS)
 
 // Enable Sanity articles (derived from environment variables)
 export const SANITY_ENABLED = !!(
