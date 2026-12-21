@@ -1,7 +1,7 @@
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import ArticlesClient from './ArticlesClient';
-import { getSanityArticlesCached, getSanityArticlesByCategory, getSanityArticlesByTag, searchSanityArticles } from '@/lib/articles/clients/sanity';
+import { getSanityArticlesCached, searchSanityArticles } from '@/lib/articles/clients/sanity';
 import { normalizeSanityArticle, type UnifiedArticle } from '@/lib/articles/dedupe';
 import type { Post } from '@/lib/types';
 
@@ -37,11 +37,16 @@ async function getArticles(params?: { q?: string; category?: string; tag?: strin
 
 export const revalidate = 3600; // 1 hour
 
-export default async function ArticlesPage({ searchParams }: { searchParams?: { q?: string; category?: string; tag?: string } }) {
+export default async function ArticlesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ q?: string; category?: string; tag?: string }>;
+}) {
+  const resolvedParams = searchParams ? await searchParams : undefined;
   const articles = await getArticles({
-    q: searchParams?.q,
-    category: searchParams?.category,
-    tag: searchParams?.tag,
+    q: resolvedParams?.q,
+    category: resolvedParams?.category,
+    tag: resolvedParams?.tag,
   });
 
   return (

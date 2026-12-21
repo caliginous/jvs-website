@@ -208,20 +208,40 @@ export async function getSanityArticleBySlug(slug: string): Promise<SanityArticl
   }
 }
 
-// Minimal list projection — omits the full `content`, heavy author metadata, and
-// seo/wpRef blobs so list pages don't ship full article bodies through RSC
-// serialisation to the client. Projects a lightweight `wordCount` scalar for
-// reading-time estimates without returning article bodies.
-async function getSanityArticlesForListOrThrow(): Promise<SanityArticle[]> {
-  const query = `*[_type == "article" && status == "published"] | order(publishedAt desc) {
+/**
+ * Shared GROQ word-count expression for Portable Text `content`.
+ * Normalises newline, carriage-return, and tab boundaries to spaces and filters
+ * empty tokens so paragraph breaks and repeated whitespace are counted accurately
+ * without returning article bodies.
+ */
+export const ARTICLE_LIST_WORD_COUNT_GROQ = `select(
+  defined(content) => count(
+    string::split(
+      array::join(
+        string::split(
+          array::join(
+            string::split(
+              array::join(string::split(pt::text(content), "\\n"), " "),
+              "\\r"
+            ),
+            " "
+          ),
+          "\\t"
+        ),
+        " "
+      ),
+      " "
+    )[@ != ""]
+  ),
+  0
+)`;
+
+const ARTICLE_LIST_PROJECTION = `{
       _id,
       title,
       slug,
       excerpt,
-      "wordCount": select(
-        defined(content) && length(pt::text(content)) > 0 => count(string::split(pt::text(content), " ")),
-        0
-      ),
+      "wordCount": ${ARTICLE_LIST_WORD_COUNT_GROQ},
       featuredImage { asset-> { _id, url }, alt },
       externalImageUrl,
       author-> { _id, name, slug },
@@ -232,6 +252,13 @@ async function getSanityArticlesForListOrThrow(): Promise<SanityArticle[]> {
       _createdAt,
       _updatedAt
     }`;
+
+// Minimal list projection — omits the full `content`, heavy author metadata, and
+// seo/wpRef blobs so list pages don't ship full article bodies through RSC
+// serialisation to the client. Projects a lightweight `wordCount` scalar for
+// reading-time estimates without returning article bodies.
+export async function getSanityArticlesForListOrThrow(): Promise<SanityArticle[]> {
+  const query = `*[_type == "article" && status == "published"] | order(publishedAt desc) ${ARTICLE_LIST_PROJECTION}`;
   return await sanityClient.fetch(query);
 }
 
@@ -394,62 +421,14 @@ export async function getSanityArticlesByTag(tag: string): Promise<SanityArticle
   }
 }
 
-// Search articles by title or content
+// Search articles by title or excerpt using parameterised GROQ and a lightweight
+// list projection. Lets transient Sanity failures propagate so callers never
+// show an outage as a genuine empty search result.
 export async function searchSanityArticles(searchTerm: string): Promise<SanityArticle[]> {
-  try {
-    const query = `*[_type == "article" && status == "published" && (title match "*${searchTerm}*" || excerpt match "*${searchTerm}*")] | order(publishedAt desc) {
-      _id,
-      title,
-      slug,
-      excerpt,
-      content,
-      featuredImage {
-        asset-> {
-          _id,
-          url
-        },
-        alt,
-        caption
-      },
-      author-> {
-        _id,
-        name,
-        slug,
-        bio,
-        avatar {
-          asset-> {
-            _id,
-            url
-          }
-        },
-        email,
-        website,
-        social,
-        wpRef
-      },
-      categories[]-> {
-        _id,
-        name,
-        slug,
-        description,
-        color,
-        icon,
-        featured,
-        wpRef
-      },
-      tags,
-      publishedAt,
-      status,
-      seo,
-      wpRef,
-      _createdAt,
-      _updatedAt
-    }`;
-
-    const articles = await sanityClient.fetch(query);
-    return articles;
-  } catch (error) {
-    console.error(`Error searching Sanity articles for "${searchTerm}":`, error);
+  const trimmed = searchTerm.trim();
+  if (!trimmed) {
     return [];
   }
+  const query = `*[_type == "article" && status == "published" && (title match $pattern || excerpt match $pattern)] | order(publishedAt desc) ${ARTICLE_LIST_PROJECTION}`;
+  return await sanityClient.fetch(query, { pattern: `*${trimmed}*` });
 }
