@@ -396,7 +396,7 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                     Choose the exact session you wish to book on Tessera:
                   </p>
                   <div className="space-y-3">
-                    {event.dates.map((occurrence) => (
+                    {(event.dates ?? []).map((occurrence) => (
                       <a
                         key={occurrence.id}
                         href={`${TESSERA_PUBLIC_ORIGIN}/booking/${occurrence.id}`}
