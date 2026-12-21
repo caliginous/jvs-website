@@ -1,65 +1,43 @@
-import React from 'react';
-import { render, screen } from '@testing-library/react';
+/** @jest-environment node */
 import fs from 'fs';
 import path from 'path';
 
-jest.mock('@/components/Navbar', () => () => <nav data-testid="navbar" />);
-jest.mock('@/components/Footer', () => () => <footer data-testid="footer" />);
+const mockRedirect = jest.fn((url: string) => {
+  throw new Error(`NEXT_REDIRECT:${url}`);
+});
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  redirect: (url: string) => mockRedirect(url),
 }));
 
 import CheckoutPage from '@/app/checkout/page';
 import CheckoutV2Page from '@/app/checkout-v2/page';
-import { convertEventToCheckoutItem } from '@/lib/checkoutItem';
+import CheckoutSuccessPage from '@/app/checkout/success/page';
 
-describe('R1-05 retired checkout pages and client-safe converter', () => {
-  it('renders unavailable notice on /checkout without card input, billing fields, or Pay button', () => {
-    render(<CheckoutPage />);
-
-    expect(screen.getByText(/checkout is currently unavailable/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^pay\b/i })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/payment information/i)).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /events/i })).toHaveAttribute('href', '/events');
-    expect(screen.getByRole('link', { name: /contact/i })).toHaveAttribute('href', '/contact');
+describe('Permanent WooCommerce checkout and website Stripe retirement', () => {
+  afterEach(() => {
+    mockRedirect.mockClear();
   });
 
-  it('renders unavailable notice on /checkout-v2 without redirecting to /checkout/', () => {
-    render(<CheckoutV2Page />);
-
-    expect(screen.getByText(/checkout is currently unavailable/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /proceed to checkout/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /events/i })).toHaveAttribute('href', '/events');
-    expect(screen.getByRole('link', { name: /contact/i })).toHaveAttribute('href', '/contact');
+  it('redirects legacy checkout GET pages to /events without rendering forms or payment confirmation', () => {
+    expect(() => CheckoutPage()).toThrow('NEXT_REDIRECT:/events');
+    expect(() => CheckoutV2Page()).toThrow('NEXT_REDIRECT:/events');
+    expect(() => CheckoutSuccessPage()).toThrow('NEXT_REDIRECT:/events');
   });
 
-  it('keeps checkout-v2 and checkout free of wpClient/Apollo imports', () => {
-    const v1 = fs.readFileSync(path.join(process.cwd(), 'src/app/checkout/page.tsx'), 'utf8');
-    const v2 = fs.readFileSync(path.join(process.cwd(), 'src/app/checkout-v2/page.tsx'), 'utf8');
-    expect(v1).not.toMatch(/wpClient|@apollo\/client|@stripe/);
-    expect(v2).not.toMatch(/wpClient|@apollo\/client|@\/lib\/checkout\b/);
-  });
-
-  it('converts event to CheckoutItem via client-safe module', () => {
-    const item = convertEventToCheckoutItem(
-      {
-        id: '10',
-        name: 'Shabbat Dinner',
-        price: '£18',
-        eventDate: '2026-12-28',
-        eventVenue: 'JVS',
-      } as any,
-      2,
-    );
-    expect(item).toEqual({
-      id: '10',
-      name: 'Shabbat Dinner',
-      price: '£18',
-      quantity: 2,
-      eventDate: '2026-12-28',
-      eventVenue: 'JVS',
-    });
+  it('removes legacy checkout API routes, components, services, and website-only Stripe files', () => {
+    const retiredPaths = [
+      'src/app/api/checkout/route.ts',
+      'src/app/api/checkout/event/[id]/route.ts',
+      'src/app/api/stripe-config/route.ts',
+      'src/lib/checkout.ts',
+      'src/lib/checkoutItem.ts',
+      'src/lib/stripe.ts',
+      'src/components/TicketSelector.tsx',
+      'src/components/ui/OrderSummary.tsx',
+    ];
+    for (const rel of retiredPaths) {
+      expect(fs.existsSync(path.join(process.cwd(), rel))).toBe(false);
+    }
   });
 });
