@@ -43,7 +43,7 @@ export default async function TicketPage({ params, searchParams }: TicketPagePro
   }
 
   if (event.isSoldOut || !event.hasAvailableTickets) {
-    redirect(getTesseraEventPageHref(event, { kind: kindOpt }));
+    redirect(getTesseraEventPageHref(event, { dateId: requestedDateId, kind: kindOpt }));
   }
 
   redirect(displayState.bookingTarget.href);

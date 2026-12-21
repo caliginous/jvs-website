@@ -12,9 +12,13 @@ import {
 
 interface TesseraEventCardProps {
   event: TesseraEvent;
+  hasSlugCollision?: boolean;
 }
 
-export default function TesseraEventCard({ event }: TesseraEventCardProps) {
+export default function TesseraEventCard({
+  event,
+  hasSlugCollision = false,
+}: TesseraEventCardProps) {
   // Get price display text
   const getPriceDisplay = () => {
     if (event.categories.length === 0) {
@@ -56,7 +60,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
     }).format(date);
   };
 
-  const displayState = resolveTesseraDisplayState(event);
+  const displayState = resolveTesseraDisplayState(event, { hasSlugCollision });
   const displayDate =
     displayState.cardDisplayDate && isValidOccurrenceDate(displayState.cardDisplayDate)
       ? displayState.cardDisplayDate
@@ -67,7 +71,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
   const showWaitlistCta = markedUnavailable && canJoinWaitlist;
   // Never let event.url bypass occurrence disambiguation or eligibility checks.
   const href = markedUnavailable
-    ? getTesseraEventPageHref(event)
+    ? getTesseraEventPageHref(event, { kind: hasSlugCollision ? 'event' : undefined })
     : bookingTarget.href;
   const ctaLabel = showWaitlistCta
     ? 'Sold out — details & waitlist'

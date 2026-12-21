@@ -169,6 +169,31 @@ export function hasNumericSlugCollision(
 }
 
 /**
+ * Compute the set of slugless event IDs whose numeric ID collides with another
+ * event's numeric slug. Run against the complete feed BEFORE filtering, sorting,
+ * or slicing (e.g. homepage 3-event limit).
+ */
+export function computeNumericSlugCollisionIds(events: TesseraEvent[]): Set<number> {
+  const ownersByNumericSlug = new Map<string, number[]>();
+  for (const ev of events) {
+    if (ev.slug && /^\d+$/.test(ev.slug)) {
+      const owners = ownersByNumericSlug.get(ev.slug) ?? [];
+      owners.push(ev.id);
+      ownersByNumericSlug.set(ev.slug, owners);
+    }
+  }
+  const collidingIds = new Set<number>();
+  for (const ev of events) {
+    if (ev.slug) continue;
+    const owners = ownersByNumericSlug.get(String(ev.id));
+    if (owners && owners.some((ownerId) => ownerId !== ev.id)) {
+      collidingIds.add(ev.id);
+    }
+  }
+  return collidingIds;
+}
+
+/**
  * Return a verified Tessera event page URL (preserving valid attribution query
  * params from `event.url`), or `null` when a slugless event collides with
  * another event's numeric slug and `event.url` does not use `/e/<id>`.
@@ -439,6 +464,7 @@ export function resolveTesseraDisplayState(
       !requestedOtherDate &&
       !needsOccurrenceChooser &&
       isBookable &&
+      bookingTarget.kind === 'event-url' &&
       safeEventUrl,
   );
 

@@ -5,12 +5,12 @@ import Footer from '@/components/Footer';
 import Link from 'next/link';
 import {
   fetchTesseraEvents,
+  getTesseraBookingTarget,
   getTesseraShareUrl,
   isOccurrenceBookable,
   isValidOccurrenceDate,
   resolveTesseraDisplayState,
   resolveTesseraEventTargetFromPathSegment,
-  TESSERA_PUBLIC_ORIGIN,
 } from '@/lib/tessera-api';
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
@@ -207,6 +207,7 @@ export default async function EventPage({ params, searchParams }: EventPageProps
   }
 
   const { event, requestedDateId, hasSlugCollision } = resolved;
+  const nowMs = Date.now();
   const {
     confirmedDate: eventDate,
     isUpcoming: isEventUpcoming,
@@ -219,6 +220,7 @@ export default async function EventPage({ params, searchParams }: EventPageProps
     canJoinWaitlist,
   } = resolveTesseraDisplayState(event, {
     requestedDateId,
+    nowMs,
     hasSlugCollision,
   });
 
@@ -384,7 +386,14 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                     {(event.dates ?? []).map((occurrence) => {
                       const label = occurrence.title || `Session ${occurrence.id}`;
                       const validDate = isValidOccurrenceDate(occurrence.date);
-                      if (!isOccurrenceBookable(occurrence)) {
+                      const occurrenceBookable = isOccurrenceBookable(occurrence, nowMs);
+                      const occTarget = getTesseraBookingTarget(event, occurrence.id, nowMs, {
+                        hasSlugCollision,
+                      });
+                      const canLinkOccurrence =
+                        occurrenceBookable &&
+                        (occTarget.kind === 'event-url' || occTarget.kind === 'booking');
+                      if (!canLinkOccurrence) {
                         return (
                           <div
                             key={occurrence.id}
@@ -392,9 +401,11 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                           >
                             <span className="block font-semibold text-gray-700">{label}</span>
                             <span className="mt-1 block text-sm">
-                              {validDate
-                                ? `${formatDate(occurrence.date as string)} (Unavailable / passed)`
-                                : 'Date TBC (Not yet bookable)'}
+                              {!validDate
+                                ? 'Date TBC (Not yet bookable)'
+                                : !occurrenceBookable
+                                  ? `${formatDate(occurrence.date as string)} (Unavailable / passed)`
+                                  : `${formatDate(occurrence.date as string)} (Unavailable right now)`}
                             </span>
                           </div>
                         );
@@ -402,7 +413,7 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                       return (
                         <a
                           key={occurrence.id}
-                          href={`${TESSERA_PUBLIC_ORIGIN}/booking/${occurrence.id}`}
+                          href={occTarget.href}
                           className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-green-600"
                         >
                           <span className="block font-semibold text-gray-900">{label}</span>
