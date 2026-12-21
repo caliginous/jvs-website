@@ -26,7 +26,14 @@ function makeEvent(overrides: Partial<TesseraEvent>): TesseraEvent {
     minPrice: 10,
     coverImage: null,
     venue: null,
-    ticketAvailability: { available: 10, total: 10, sold: 0 } as any,
+    ticketAvailability: {
+      totalLimit: 10,
+      sold: 0,
+      available: 10,
+      percentageSold: 0,
+      isUnlimited: false,
+      isLowStock: false,
+    },
     categories: [],
     hasAvailableTickets: true,
     isSoldOut: false,
@@ -47,7 +54,7 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => events,
-    }) as any;
+    }) as typeof fetch;
   }
 
   it('preserves an explicitly requested later date instead of picking dates[0]', async () => {
@@ -91,7 +98,7 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
     );
   });
 
-  it('matches full digit-prefixed slug before numeric ID parsing', async () => {
+  it('matches full digit-prefixed and numerically-named slugs before numeric ID parsing', async () => {
     mockFeed([
       makeEvent({
         id: 12,
@@ -105,18 +112,24 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
         nextDate: '2027-01-15T18:00:00.000Z',
         dates: [{ id: 202, date: '2027-01-15T18:00:00.000Z' }],
       }),
+      makeEvent({
+        id: 150,
+        slug: '12',
+        nextDate: '2027-02-01T18:00:00.000Z',
+        dates: [{ id: 303, date: '2027-02-01T18:00:00.000Z' }],
+      }),
     ]);
 
-    const resolved = await resolveTesseraEventTargetFromPathSegment('12-month-course');
-    expect(resolved?.event.id).toBe(99);
-    expect(resolved?.ambiguous).toBe(false);
+    const prefixed = await resolveTesseraEventTargetFromPathSegment('12-month-course');
+    expect(prefixed?.event.id).toBe(99);
+    expect(prefixed?.ambiguous).toBe(false);
 
-    await expect(
-      TicketPage({ params: Promise.resolve({ slug: '12-month-course' }) }),
-    ).rejects.toThrow(`NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/booking/202`);
+    const numericSlug = await resolveTesseraEventTargetFromPathSegment('12');
+    expect(numericSlug?.event.id).toBe(150);
+    expect(numericSlug?.ambiguous).toBe(false);
   });
 
-  it('flags numeric collision between parent event ID and another event date ID instead of guessing', async () => {
+  it('flags numeric collision between parent ID and another event date ID and routes ticket link to on-site chooser', async () => {
     mockFeed([
       makeEvent({
         id: 10,
@@ -134,30 +147,83 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
 
     const resolved = await resolveTesseraEventTargetFromPathSegment('42');
     expect(resolved?.ambiguous).toBe(true);
+    expect(resolved?.candidates).toHaveLength(2);
 
     await expect(TicketPage({ params: Promise.resolve({ slug: '42' }) })).rejects.toThrow(
-      'NEXT_REDIRECT:/events',
+      'NEXT_REDIRECT:/events/42',
     );
   });
 
-  it('never substitutes parent event ID when dates are missing and sends users to chooser', async () => {
-    const event = makeEvent({
-      id: 77,
-      slug: 'undated-workshop',
-      url: null,
-      nextDate: null,
-      dates: [],
+  it('does not guess when multiple occurrences share identical nextDate timestamps', async () => {
+    const duplicate = makeEvent({
+      id: 88,
+      slug: 'gala',
+      nextDate: '2027-03-10T19:00:00.000Z',
+      dates: [
+        { id: 901, title: 'Main Hall', date: '2027-03-10T19:00:00.000Z' },
+        { id: 902, title: 'Garden Room', date: '2027-03-10T19:00:00.000Z' },
+      ],
     });
-    mockFeed([event]);
+    mockFeed([duplicate]);
 
-    const target = getTesseraBookingTarget(event);
+    const target = getTesseraBookingTarget(duplicate);
     expect(target.kind).toBe('chooser');
-    expect(target.href).toBe(`${TESSERA_PUBLIC_ORIGIN}/events/undated-workshop`);
-    expect(target.href).not.toContain('/booking/77');
+    expect(target.href).toBe('/events/gala');
 
-    await expect(
-      TicketPage({ params: Promise.resolve({ slug: 'undated-workshop' }) }),
-    ).rejects.toThrow(`NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/events/undated-workshop`);
+    // Explicit occurrence ID is still preserved even when timestamps collide
+    const explicit = getTesseraBookingTarget(duplicate, 902);
+    expect(explicit).toEqual({
+      kind: 'booking',
+      dateId: 902,
+      href: `${TESSERA_PUBLIC_ORIGIN}/booking/902`,
+    });
+  });
+
+  it('never treats missing dates, missing nextDate, invalid timestamps, or inconsistent single date as confirmed booking', () => {
+    const noDates = makeEvent({ id: 77, slug: 'undated', nextDate: null, dates: [] });
+    expect(getTesseraBookingTarget(noDates)).toEqual({
+      kind: 'chooser',
+      href: '/events/undated',
+    });
+
+    const invalidTs = makeEvent({
+      id: 78,
+      slug: 'bad-ts',
+      nextDate: 'not-a-date',
+      dates: [{ id: 780, date: '2027-01-01T19:00:00.000Z' }],
+    });
+    expect(getTesseraBookingTarget(invalidTs)).toEqual({
+      kind: 'chooser',
+      href: '/events/bad-ts',
+    });
+
+    const inconsistentSingle = makeEvent({
+      id: 79,
+      slug: 'mismatch',
+      nextDate: '2027-02-01T19:00:00.000Z',
+      dates: [{ id: 790, date: '2027-03-01T19:00:00.000Z' }],
+    });
+    expect(getTesseraBookingTarget(inconsistentSingle)).toEqual({
+      kind: 'chooser',
+      href: '/events/mismatch',
+    });
+
+    const noNextDateSingle = makeEvent({
+      id: 80,
+      slug: 'no-next',
+      nextDate: null,
+      dates: [{ id: 800, date: '2027-03-01T19:00:00.000Z' }],
+    });
+    expect(getTesseraBookingTarget(noNextDateSingle)).toEqual({
+      kind: 'chooser',
+      href: '/events/no-next',
+    });
+
+    const noSlug = makeEvent({ id: 81, slug: null, nextDate: null, dates: [] });
+    expect(getTesseraBookingTarget(noSlug)).toEqual({
+      kind: 'chooser',
+      href: '/events/81?kind=event',
+    });
   });
 
   it('routes sold-out next-occurrence event requests to the event page instead of booking checkout', async () => {

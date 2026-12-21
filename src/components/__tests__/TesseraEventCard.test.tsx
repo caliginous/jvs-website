@@ -2,13 +2,38 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import TesseraEventCard from '@/components/TesseraEventCard';
 import { TESSERA_PUBLIC_ORIGIN } from '@/lib/tessera-api';
+import type { TesseraEvent } from '@/lib/types';
 
-jest.mock('next/image', () => (props: any) => <img {...props} alt={props.alt || ''} />);
-jest.mock('next/link', () => ({ href, children, ...rest }: any) => (
-  <a href={href} {...rest}>
-    {children}
-  </a>
-));
+jest.mock('next/image', () => {
+  function MockImage({ alt, src }: { alt?: string; src: string }) {
+    return <span role="img" aria-label={alt || ''} data-src={src} />;
+  }
+  return MockImage;
+});
+
+jest.mock('next/link', () => {
+  function MockLink({
+    href,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+    return (
+      <a href={href} {...rest}>
+        {children}
+      </a>
+    );
+  }
+  return MockLink;
+});
+
+const baseAvailability: TesseraEvent['ticketAvailability'] = {
+  totalLimit: 10,
+  sold: 5,
+  available: 5,
+  percentageSold: 50,
+  isUnlimited: false,
+  isLowStock: false,
+};
 
 describe('R1-01 TesseraEventCard booking link consistency', () => {
   it('links to nextDate occurrence rather than past dates[0]', () => {
@@ -23,7 +48,7 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
           minPrice: 18,
           coverImage: null,
           venue: null,
-          ticketAvailability: { available: 5, total: 10, sold: 5 } as any,
+          ticketAvailability: baseAvailability,
           categories: [],
           hasAvailableTickets: true,
           isSoldOut: false,
@@ -41,7 +66,7 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
     );
   });
 
-  it('uses chooser URL instead of parent event id when dates are missing', () => {
+  it('uses on-site chooser URL instead of parent event id when dates are missing', () => {
     render(
       <TesseraEventCard
         event={{
@@ -53,7 +78,7 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
           minPrice: 0,
           coverImage: null,
           venue: null,
-          ticketAvailability: { available: 5, total: 10, sold: 5 } as any,
+          ticketAvailability: baseAvailability,
           categories: [],
           hasAvailableTickets: true,
           isSoldOut: false,
@@ -64,7 +89,7 @@ describe('R1-01 TesseraEventCard booking link consistency', () => {
 
     expect(screen.getByRole('link', { name: /get tickets/i })).toHaveAttribute(
       'href',
-      `${TESSERA_PUBLIC_ORIGIN}/events/undated-workshop`,
+      '/events/undated-workshop',
     );
   });
 });

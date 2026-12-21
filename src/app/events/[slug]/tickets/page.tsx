@@ -8,21 +8,30 @@ import {
 
 interface TicketPageProps {
   params: Promise<{ slug: string }>;
+  searchParams?: Promise<{ date?: string; kind?: string }>;
 }
 
-export default async function TicketPage({ params }: TicketPageProps) {
+export default async function TicketPage({ params, searchParams }: TicketPageProps) {
   const { slug } = await params;
-  const resolved = await resolveTesseraEventTargetFromPathSegment(slug);
+  const query = searchParams ? await searchParams : {};
+  const resolved = await resolveTesseraEventTargetFromPathSegment(slug, {
+    date: query.date ?? null,
+    kind: query.kind ?? null,
+  });
 
-  if (!resolved || resolved.ambiguous) {
+  if (!resolved) {
     redirect('/events');
+  }
+
+  if (resolved.ambiguous) {
+    redirect(`/events/${encodeURIComponent(slug)}`);
   }
 
   const { event, requestedDateId } = resolved;
 
-  // When an explicit occurrence differs from the feed's nextDate summary, send
-  // the buyer directly to that occurrence on Tessera so Tessera displays its
-  // live availability and waitlist status.
+  // When an explicit occurrence differs from the feed's unique nextDate summary,
+  // send the buyer directly to that occurrence on Tessera so Tessera displays
+  // its live availability and waitlist status.
   if (
     requestedDateId != null &&
     isRequestedDateDifferentFromNext(event, requestedDateId)
