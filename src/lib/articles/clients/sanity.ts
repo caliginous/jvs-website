@@ -54,6 +54,7 @@ export interface SanityArticle {
   slug: { current: string };
   excerpt?: string;
   content: any[]; // Portable Text blocks
+  wordCount?: number;
   featuredImage?: {
     asset: {
       _ref?: string;
@@ -143,10 +144,8 @@ export async function getSanityArticles(): Promise<SanityArticle[]> {
   }
 }
 
-// Fetch a single article by slug
-export async function getSanityArticleBySlug(slug: string): Promise<SanityArticle | null> {
-  try {
-    const query = `*[_type == "article" && slug.current == $slug && status == "published"][0] {
+async function fetchSanityArticleBySlugOrThrow(slug: string): Promise<SanityArticle | null> {
+  const query = `*[_type == "article" && slug.current == $slug && status == "published"][0] {
       _id,
       title,
       slug,
@@ -196,8 +195,13 @@ export async function getSanityArticleBySlug(slug: string): Promise<SanityArticl
       _updatedAt
     }`;
 
-    const article = await sanityClient.fetch(query, { slug });
-    return article;
+  return await sanityClient.fetch(query, { slug });
+}
+
+// Fetch a single article by slug
+export async function getSanityArticleBySlug(slug: string): Promise<SanityArticle | null> {
+  try {
+    return await fetchSanityArticleBySlugOrThrow(slug);
   } catch (error) {
     console.error(`Error fetching Sanity article with slug ${slug}:`, error);
     return null;
@@ -206,14 +210,18 @@ export async function getSanityArticleBySlug(slug: string): Promise<SanityArticl
 
 // Minimal list projection — omits the full `content`, heavy author metadata, and
 // seo/wpRef blobs so list pages don't ship full article bodies through RSC
-// serialisation to the client.
-async function getSanityArticlesForList(): Promise<SanityArticle[]> {
-  try {
-    const query = `*[_type == "article" && status == "published"] | order(publishedAt desc) {
+// serialisation to the client. Projects a lightweight `wordCount` scalar for
+// reading-time estimates without returning article bodies.
+async function getSanityArticlesForListOrThrow(): Promise<SanityArticle[]> {
+  const query = `*[_type == "article" && status == "published"] | order(publishedAt desc) {
       _id,
       title,
       slug,
       excerpt,
+      "wordCount": select(
+        defined(content) && length(pt::text(content)) > 0 => count(string::split(pt::text(content), " ")),
+        0
+      ),
       featuredImage { asset-> { _id, url }, alt },
       externalImageUrl,
       author-> { _id, name, slug },
@@ -224,23 +232,21 @@ async function getSanityArticlesForList(): Promise<SanityArticle[]> {
       _createdAt,
       _updatedAt
     }`;
-    return await sanityClient.fetch(query);
-  } catch (error) {
-    console.error('Error fetching Sanity articles (list):', error);
-    return [];
-  }
+  return await sanityClient.fetch(query);
 }
 
 // Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
+// Callers throw on transient Sanity errors so unstable_cache never caches `[]` or
+// `null` in place of valid content (or turns outages into 404s).
 // `/api/revalidate-articles` calls revalidateTag('articles') / revalidateTag(`article:${slug}`).
 export const getSanityArticlesCached = unstable_cache(
-  async () => getSanityArticlesForList(),
+  async () => getSanityArticlesForListOrThrow(),
   ['sanity-articles-list'],
   { tags: ['articles'], revalidate: 3600 }
 );
 
 export const getSanityArticleBySlugCached = unstable_cache(
-  async (slug: string) => getSanityArticleBySlug(slug),
+  async (slug: string) => fetchSanityArticleBySlugOrThrow(slug),
   ['sanity-article-by-slug'],
   { tags: ['articles'], revalidate: 3600 }
 );

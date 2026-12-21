@@ -32,39 +32,35 @@ function stripHtml(html: string): string {
 }
 
 async function getArticle(slug: string): Promise<Post | null> {
-  try {
-    // Sanity first
-    const sanity = await getSanityArticleBySlugCached(slug);
-    if (sanity) {
-      const contentHtml = convertPortableTextToHtml(sanity.content || []);
-      const mapped: Post = {
-        id: sanity._id,
-        title: sanity.title,
-        slug: sanity.slug.current,
-        excerpt: sanity.excerpt,
-        content: contentHtml,
-        date: sanity.publishedAt,
-        author: sanity.author && 'name' in sanity.author ? { node: { name: sanity.author.name } } : undefined,
-        featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
-          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url || '', altText: sanity.featuredImage?.alt || sanity.title } }
-          : undefined,
-        categories: sanity.categories ? {
-          nodes: sanity.categories
-            .filter((c: any) => c?.name && c?.slug)
-            .map((c: any) => ({ name: c.name, slug: c.slug.current || c.slug }))
-        } : undefined,
-        tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
-      };
-      console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
-      return mapped;
-    }
-
-    console.log(`❌ [ARTICLE] Article not found: ${slug}`);
-    return null;
-  } catch (error) {
-    console.error('❌ [ARTICLE] Error fetching article:', error);
-    return null;
+  // Let transient CMS failures propagate to the error boundary so outages are
+  // never converted into a cached or user-facing 404. Genuine absence returns null.
+  const sanity = await getSanityArticleBySlugCached(slug);
+  if (sanity) {
+    const contentHtml = convertPortableTextToHtml(sanity.content || []);
+    const mapped: Post = {
+      id: sanity._id,
+      title: sanity.title,
+      slug: sanity.slug.current,
+      excerpt: sanity.excerpt,
+      content: contentHtml,
+      date: sanity.publishedAt,
+      author: sanity.author && 'name' in sanity.author ? { node: { name: sanity.author.name } } : undefined,
+      featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
+        ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url || '', altText: sanity.featuredImage?.alt || sanity.title } }
+        : undefined,
+      categories: sanity.categories ? {
+        nodes: sanity.categories
+          .filter((c: any) => c?.name && c?.slug)
+          .map((c: any) => ({ name: c.name, slug: c.slug.current || c.slug }))
+      } : undefined,
+      tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
+    };
+    console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
+    return mapped;
   }
+
+  console.log(`❌ [ARTICLE] Article not found: ${slug}`);
+  return null;
 }
 
 // Generate static params for all article slugs
@@ -79,7 +75,12 @@ interface ArticlePageProps {
 
 export async function generateMetadata({ params }: ArticlePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const sanity = await getSanityArticleBySlugCached(slug);
+  let sanity: Awaited<ReturnType<typeof getSanityArticleBySlugCached>> = null;
+  try {
+    sanity = await getSanityArticleBySlugCached(slug);
+  } catch {
+    return { title: 'Article' };
+  }
   const title = sanity?.seo?.metaTitle || sanity?.title || 'Article';
   const description = sanity?.seo?.metaDescription || sanity?.excerpt || '';
   const ogImage = sanity?.seo?.ogImageUrl || sanity?.externalImageUrl || sanity?.featuredImage?.asset?.url;

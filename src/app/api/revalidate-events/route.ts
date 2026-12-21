@@ -3,12 +3,29 @@ import { NextRequest, NextResponse } from 'next/server';
 import { TESSERA_EVENTS_CACHE_TAG } from '@/lib/tessera-api';
 import { timingSafeEqualStrings } from '@/lib/timingSafe';
 
-/** Avoid failing the whole request if one path hits Next.js revalidation edge cases (e.g. dynamic segments). */
-function revalidatePathSafe(path: string) {
+interface InvalidationOutcome {
+  kind: 'tag' | 'path';
+  target: string;
+  ok: boolean;
+}
+
+function runTagInvalidation(tag: string): InvalidationOutcome {
+  try {
+    revalidateTag(tag);
+    return { kind: 'tag', target: tag, ok: true };
+  } catch (e) {
+    console.error(`Failed to revalidate tag ${tag}:`, e);
+    return { kind: 'tag', target: tag, ok: false };
+  }
+}
+
+function runPathInvalidation(path: string): InvalidationOutcome {
   try {
     revalidatePath(path);
+    return { kind: 'path', target: path, ok: true };
   } catch (e) {
     console.error(`Failed to revalidate ${path}:`, e);
+    return { kind: 'path', target: path, ok: false };
   }
 }
 
@@ -59,37 +76,48 @@ export async function POST(request: NextRequest) {
     const fail = assertSecret(request, body);
     if (fail) return fail;
 
+    const results: InvalidationOutcome[] = [];
+
     switch (action) {
       case 'event_created':
       case 'event_updated':
       case 'event_deleted':
-        try {
-          revalidateTag(TESSERA_EVENTS_CACHE_TAG);
-        } catch (e) {
-          console.error(`Failed to revalidate tag ${TESSERA_EVENTS_CACHE_TAG}:`, e);
-        }
-        revalidatePathSafe('/');
-        revalidatePathSafe('/events');
+        results.push(runTagInvalidation(TESSERA_EVENTS_CACHE_TAG));
+        results.push(runPathInvalidation('/'));
+        results.push(runPathInvalidation('/events'));
         if (eventId != null && eventId !== '') {
-          revalidatePathSafe(`/events/${eventId}`);
+          results.push(runPathInvalidation(`/events/${eventId}`));
         }
         if (typeof slug === 'string' && slug.trim()) {
-          revalidatePathSafe(`/events/${slug.trim()}`);
+          results.push(runPathInvalidation(`/events/${slug.trim()}`));
         }
         break;
 
       default:
-        try {
-          revalidateTag(TESSERA_EVENTS_CACHE_TAG);
-        } catch (e) {
-          console.error(`Failed to revalidate tag ${TESSERA_EVENTS_CACHE_TAG}:`, e);
-        }
-        revalidatePathSafe('/');
-        revalidatePathSafe('/events');
+        results.push(runTagInvalidation(TESSERA_EVENTS_CACHE_TAG));
+        results.push(runPathInvalidation('/'));
+        results.push(runPathInvalidation('/events'));
+    }
+
+    const succeededCount = results.filter((r) => r.ok).length;
+    const allSucceeded = succeededCount === results.length;
+    const timestamp = new Date().toISOString();
+
+    if (!allSucceeded) {
+      return NextResponse.json(
+        {
+          message: 'Event revalidation incomplete',
+          revalidated: false,
+          partial: succeededCount > 0,
+          results,
+          timestamp,
+        },
+        { status: 503, headers: corsHeaders }
+      );
     }
 
     return NextResponse.json(
-      { message: 'Events revalidated successfully', revalidated: true, timestamp: new Date().toISOString() },
+      { message: 'Events revalidated successfully', revalidated: true, results, timestamp },
       { headers: corsHeaders }
     );
   } catch (error) {

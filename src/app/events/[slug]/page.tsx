@@ -6,7 +6,8 @@ import Link from 'next/link';
 import type { TesseraEvent } from '@/lib/types';
 import {
   fetchTesseraEvents,
-  resolveTesseraEventFromPathSegment,
+  isRequestedDateDifferentFromNext,
+  resolveTesseraEventTargetFromPathSegment,
   TESSERA_PUBLIC_ORIGIN,
 } from '@/lib/tessera-api';
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
@@ -52,21 +53,24 @@ function formatDate(dateString: string): string {
   }).format(date);
 }
 
-async function getEvent(segment: string): Promise<TesseraEvent | null> {
-  return resolveTesseraEventFromPathSegment(segment);
-}
-
 // Generate metadata for social sharing (Open Graph / Twitter Cards)
 export async function generateMetadata({ params }: EventPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const event = await getEvent(slug);
-  
-  if (!event) {
+  const resolved = await resolveTesseraEventTargetFromPathSegment(slug);
+
+  if (!resolved) {
     return {
       title: 'Event Not Found',
       description: 'The requested event could not be found.',
     };
   }
+  if (resolved.ambiguous) {
+    return {
+      title: 'Choose an event',
+      description: 'More than one event matched this link.',
+    };
+  }
+  const event = resolved.event;
   
   const title = event.title;
   const description = event.description
@@ -151,11 +155,40 @@ export default async function EventPage({ params }: EventPageProps) {
   // Temporarily disabled redirect to fix description display
   // TODO: Re-enable when unified events are properly implemented
   
-  const event = await getEvent(slug);
+  const resolved = await resolveTesseraEventTargetFromPathSegment(slug);
 
-  if (!event) {
+  if (!resolved) {
     notFound();
   }
+
+  if (resolved.ambiguous) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <Navbar />
+        <main className="max-w-3xl mx-auto px-4 py-16">
+          <h1 className="text-3xl font-bold text-gray-900 mb-4">Choose an event</h1>
+          <p className="text-gray-600 mb-8">
+            More than one event matched this link. Please select the event you were looking for:
+          </p>
+          <div className="space-y-4">
+            {resolved.candidates.map((candidate) => (
+              <Link
+                key={candidate.id}
+                href={`/events/${encodeURIComponent(candidate.slug ?? String(candidate.id))}`}
+                className="block rounded-lg border border-gray-200 bg-white p-5 hover:border-green-600"
+              >
+                <span className="text-lg font-semibold text-gray-900">{candidate.title}</span>
+              </Link>
+            ))}
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  const { event, requestedDateId } = resolved;
+  const requestedOtherDate = isRequestedDateDifferentFromNext(event, requestedDateId);
 
   const eventDate = event.nextDate;
   const isEventUpcoming = eventDate ? isUpcoming(eventDate) : false;
@@ -346,9 +379,17 @@ export default async function EventPage({ params }: EventPageProps) {
                   </Link>
                   
                   {/* Always show Purchase Tickets button for events with tickets */}
-                  {event.isSoldOut ? (
+                  {requestedOtherDate ? (
+                    <Link
+                      href={`/events/${encodeURIComponent(slug)}/tickets`}
+                      className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
+                      style={{ backgroundColor: '#1f4d1a', color: 'white' }}
+                    >
+                      Check availability &amp; book
+                    </Link>
+                  ) : event.isSoldOut ? (
                     <a
-                      href={`${TESSERA_PUBLIC_ORIGIN}/events/${event.slug ?? slug}`}
+                      href={`${TESSERA_PUBLIC_ORIGIN}/events/${encodeURIComponent(event.slug ?? String(event.id))}`}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
                       style={{ backgroundColor: '#1f4d1a', color: 'white' }}
                     >
@@ -359,7 +400,7 @@ export default async function EventPage({ params }: EventPageProps) {
                     </a>
                   ) : (
                     <Link
-                      href={`/events/${slug}/tickets`}
+                      href={`/events/${encodeURIComponent(slug)}/tickets`}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
                       style={{ backgroundColor: '#1f4d1a', color: 'white' }}
                     >

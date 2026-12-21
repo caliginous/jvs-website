@@ -11,7 +11,7 @@ interface ArticlesClientProps {
 }
 
 interface EnhancedArticle extends Post {
-  readingTime: string;
+  readingTime: string | null;
   views: number;
   shares: number;
 }
@@ -94,9 +94,18 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
       return true;
     })
     .map((article) => {
+      const words = article.content
+        ? article.content.replace(/<[^>]*>/g, ' ').trim().split(/\s+/).filter(Boolean).length
+        : 0;
+      const minutes =
+        typeof article.readingTimeMinutes === 'number' && article.readingTimeMinutes > 0
+          ? article.readingTimeMinutes
+          : words > 0
+            ? Math.max(1, Math.ceil(words / 200))
+            : null;
       return {
         ...article,
-        readingTime: `${Math.max(1, Math.ceil((article.content?.length || 0) / 200))} MIN`,
+        readingTime: minutes != null ? `${minutes} MIN` : null,
         views: Math.floor(Math.random() * 100) + 10,
         shares: Math.floor(Math.random() * 20) + 1
       };
@@ -344,9 +353,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
                     <span className="text-sm text-gray-500">
                       {new Date(article.date).toLocaleDateString()}
                     </span>
-                    <span className="text-sm text-gray-500">
-                      {article.readingTime}
-                    </span>
+                    {article.readingTime && (
+                      <span className="text-sm text-gray-500">
+                        {article.readingTime}
+                      </span>
+                    )}
                   </div>
                   
                   {/* Engagement Metrics */}

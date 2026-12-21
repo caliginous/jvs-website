@@ -30,6 +30,8 @@ function ContactPageContent() {
       const errorType = searchParams.get('error');
       if (errorType === 'missing-fields') {
         setErrorMessage('Please fill in all required fields.');
+      } else if (errorType === 'verification-required') {
+        setErrorMessage('Please complete the security verification and try again.');
       } else if (errorType === 'verification-failed') {
         setErrorMessage('Security verification failed. Please try again.');
       } else {

@@ -1,5 +1,10 @@
 import { redirect } from 'next/navigation';
-import { resolveTesseraEventFromPathSegment } from '@/lib/tessera-api';
+import {
+  getTesseraBookingTarget,
+  isRequestedDateDifferentFromNext,
+  resolveTesseraEventTargetFromPathSegment,
+  TESSERA_PUBLIC_ORIGIN,
+} from '@/lib/tessera-api';
 
 interface TicketPageProps {
   params: Promise<{ slug: string }>;
@@ -7,17 +12,29 @@ interface TicketPageProps {
 
 export default async function TicketPage({ params }: TicketPageProps) {
   const { slug } = await params;
-  const event = await resolveTesseraEventFromPathSegment(slug);
+  const resolved = await resolveTesseraEventTargetFromPathSegment(slug);
 
-  if (!event) {
-    // If event not found, redirect to events page
+  if (!resolved || resolved.ambiguous) {
     redirect('/events');
   }
 
-  // Redirect to the tickets.jvs.org.uk subdomain for ticket purchase. Tessera's
-  // booking route is keyed by eventDateId (not the parent event id), so always use
-  // the first date id when available — matching the event-card CTA in
-  // `src/components/TesseraEventCard.tsx`.
-  const dateId = event.dates?.[0]?.id ?? event.id;
-  redirect(`https://tickets.jvs.org.uk/booking/${dateId}`);
-} 
+  const { event, requestedDateId } = resolved;
+
+  // When an explicit occurrence differs from the feed's nextDate summary, send
+  // the buyer directly to that occurrence on Tessera so Tessera displays its
+  // live availability and waitlist status.
+  if (
+    requestedDateId != null &&
+    isRequestedDateDifferentFromNext(event, requestedDateId)
+  ) {
+    redirect(`${TESSERA_PUBLIC_ORIGIN}/booking/${requestedDateId}`);
+  }
+
+  if (event.isSoldOut || !event.hasAvailableTickets) {
+    const safeSegment = encodeURIComponent(event.slug ?? String(event.id));
+    redirect(`/events/${safeSegment}`);
+  }
+
+  const target = getTesseraBookingTarget(event, requestedDateId);
+  redirect(target.href);
+}

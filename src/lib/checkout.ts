@@ -1,15 +1,7 @@
 import { wpClient } from './wpClient';
 import { EVENTS_QUERY } from './queries';
 import type { EventProduct } from './types';
-
-export interface CheckoutItem {
-  id: string;
-  name: string;
-  price: string;
-  quantity: number;
-  eventDate: string;
-  eventVenue: string;
-}
+export { convertEventToCheckoutItem, type CheckoutItem } from './checkoutItem';
 
 export async function getEventForCheckout(eventId: string): Promise<EventProduct | null> {
   try {
@@ -47,14 +39,3 @@ export async function getEventForCheckout(eventId: string): Promise<EventProduct
     return null;
   }
 }
-
-export function convertEventToCheckoutItem(event: EventProduct, quantity: number): CheckoutItem {
-  return {
-    id: event.id,
-    name: event.name,
-    price: event.price,
-    quantity,
-    eventDate: event.eventDate,
-    eventVenue: event.eventVenue,
-  };
-} 

@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
     // Validate required fields
     if (!name || !email || !subject || !message) {
       if (isFormSubmission) {
-        return NextResponse.redirect(new URL('/contact?error=missing-fields', request.url));
+        return NextResponse.redirect(new URL('/contact?error=missing-fields', request.url), 303);
       }
       return NextResponse.json(
         { error: 'Missing required fields' },
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
     // fetch path and the plain HTML form path must include the token field.
     if (!turnstileToken) {
       if (isFormSubmission) {
-        return NextResponse.redirect(new URL('/contact?error=verification-required', request.url));
+        return NextResponse.redirect(new URL('/contact?error=verification-required', request.url), 303);
       }
       return NextResponse.json(
         { error: 'Please complete the security verification' },
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     if (!process.env.TURNSTILE_SECRET_KEY) {
       console.error('TURNSTILE_SECRET_KEY is not configured');
       if (isFormSubmission) {
-        return NextResponse.redirect(new URL('/contact?error=server-error', request.url));
+        return NextResponse.redirect(new URL('/contact?error=server-error', request.url), 303);
       }
       return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
     }
@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
     if (!turnstileResult.success) {
       console.error('Turnstile verification failed');
       if (isFormSubmission) {
-        return NextResponse.redirect(new URL('/contact?error=verification-failed', request.url));
+        return NextResponse.redirect(new URL('/contact?error=verification-failed', request.url), 303);
       }
       return NextResponse.json(
         { error: 'Security verification failed. Please try again.' },
@@ -112,7 +112,7 @@ This message was submitted via the JVS website contact form.
     }
 
     if (isFormSubmission) {
-      return NextResponse.redirect(new URL('/contact?success=true', request.url));
+      return NextResponse.redirect(new URL('/contact?success=true', request.url), 303);
     }
     return NextResponse.json(
       { message: 'Message sent successfully' },
@@ -122,7 +122,7 @@ This message was submitted via the JVS website contact form.
     console.error('Error processing contact form:', error);
     const isFormSubmission = (request.headers.get('content-type') || '').includes('application/x-www-form-urlencoded');
     if (isFormSubmission) {
-      return NextResponse.redirect(new URL('/contact?error=server-error', request.url));
+      return NextResponse.redirect(new URL('/contact?error=server-error', request.url), 303);
     }
     return NextResponse.json(
       { error: 'Internal server error' },

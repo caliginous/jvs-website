@@ -8,6 +8,7 @@ export interface UnifiedArticle {
   slug: string;
   excerpt?: string;
   content?: string;
+  readingTimeMinutes?: number;
   date: string;
   author?: {
     node: {
@@ -94,12 +95,18 @@ export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArt
     }
   } : undefined;
 
+  const readingTimeMinutes =
+    typeof sanityArticle.wordCount === 'number' && sanityArticle.wordCount > 0
+      ? Math.max(1, Math.ceil(sanityArticle.wordCount / 200))
+      : undefined;
+
   return {
     id: sanityArticle._id,
     title: sanityArticle.title,
     slug: sanityArticle.slug.current,
     excerpt: sanityArticle.excerpt,
     content: contentHtml,
+    readingTimeMinutes,
     date: sanityArticle.publishedAt,
     author,
     featuredImage,

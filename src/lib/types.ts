@@ -31,6 +31,7 @@ export interface Post {
   slug: string;
   excerpt?: string;
   content?: string;
+  readingTimeMinutes?: number;
   date: string;
   author?: {
     node: {

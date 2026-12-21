@@ -4,7 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import type { TesseraEvent } from '@/lib/types';
-import { TESSERA_PUBLIC_ORIGIN } from '@/lib/tessera-api';
+import { TESSERA_PUBLIC_ORIGIN, getTesseraBookingTarget } from '@/lib/tessera-api';
 
 interface TesseraEventCardProps {
   event: TesseraEvent;
@@ -67,8 +67,8 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
   const segment = event.slug ?? String(event.id);
   const unavailable = event.isSoldOut || !event.hasAvailableTickets;
   const href = unavailable
-    ? `/events/${segment}`
-    : event.url || `${TESSERA_PUBLIC_ORIGIN}/booking/${event.dates?.[0]?.id ?? event.id}`;
+    ? `/events/${encodeURIComponent(segment)}`
+    : event.url || getTesseraBookingTarget(event).href;
 
   return (
     <div className="bg-white rounded-lg shadow-lg overflow-hidden hover:shadow-xl transition-shadow duration-300 h-full flex flex-col">

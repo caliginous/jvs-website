@@ -47,40 +47,40 @@ export async function POST(request: NextRequest) {
     const responseText = await response.text();
     console.log('WordPress response text (first 500 chars):', responseText.substring(0, 500));
     
-    // Check if we got a redirect to order received page.
-    if (response.status === 302 || response.status === 301) {
+    const wpOrigin = new URL(checkoutUrl).origin;
+    const selfOrigin = new URL(request.url).origin;
+    const isOrderReceivedPath = (pathname: string) =>
+      /^\/(?:[^/]+\/)*order-received\/\d+\/?$/.test(pathname);
+
+    if (response.status === 302 || response.status === 301 || response.status === 303) {
       const location = response.headers.get('location');
       console.log('Redirect location:', location);
 
-      if (location && location.includes('order-received')) {
-        return NextResponse.redirect(new URL('/checkout/success', request.url));
-      } else if (location) {
-        // Only follow redirects that stay within the configured WordPress host or on
-        // our own site. Anything else is rejected to prevent open-redirect abuse via
-        // a compromised or attacker-controlled upstream Location header.
+      if (location) {
+        // Only follow redirects that stay on the exact configured WordPress origin
+        // or our own origin. Anything else is rejected to prevent open-redirect abuse
+        // via a compromised or attacker-controlled upstream Location header.
         let target: URL;
         try {
           target = new URL(location, checkoutUrl);
         } catch {
           return new NextResponse('Invalid redirect', { status: 502 });
         }
-        const wpHost = new URL(checkoutUrl).host;
-        const selfHost = new URL(request.url).host;
-        if (target.host === wpHost || target.host === selfHost) {
-          return NextResponse.redirect(target);
+
+        if (target.origin === wpOrigin && isOrderReceivedPath(target.pathname)) {
+          return NextResponse.redirect(new URL('/checkout/success', request.url), 303);
         }
-        console.warn('Blocked cross-origin checkout redirect to', target.host);
+        if (target.origin === wpOrigin || target.origin === selfOrigin) {
+          return NextResponse.redirect(target, 303);
+        }
+        console.warn('Blocked cross-origin checkout redirect to', target.origin);
         return new NextResponse('Blocked redirect to untrusted host', { status: 502 });
       }
     }
-    
-    // If we got HTML response, check if it contains success or error
-    if (responseText.includes('order-received')) {
-      // Success - redirect to our success page
-      console.log('Found order-received in response, redirecting to success');
-      return NextResponse.redirect(new URL('/checkout/success', request.url));
-    } else if (responseText.includes('woocommerce-error')) {
-      // Error - return error response
+
+    // Do not infer order confirmation from HTML body substrings. Return the
+    // upstream status without redirecting to /checkout/success.
+    if (responseText.includes('woocommerce-error')) {
       console.log('Found woocommerce-error in response');
       return new NextResponse(responseText, {
         status: 400,
@@ -88,16 +88,15 @@ export async function POST(request: NextRequest) {
           'Content-Type': 'text/html',
         },
       });
-    } else {
-      // Unknown response - return as-is
-      console.log('Unknown response, returning as-is with status:', response.status);
-      return new NextResponse(responseText, {
-        status: response.status,
-        headers: {
-          'Content-Type': 'text/html',
-        },
-      });
     }
+
+    console.log('Returning upstream response with status:', response.status);
+    return new NextResponse(responseText, {
+      status: response.status,
+      headers: {
+        'Content-Type': 'text/html',
+      },
+    });
     
   } catch (error) {
     console.error('Checkout proxy error:', error);
