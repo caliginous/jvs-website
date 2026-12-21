@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getSanityArticlesForListOrThrow } from '@/lib/articles/clients/sanity';
+import {
+  mapSafeSanityAuthor,
+  mapSafeSanityCategories,
+  mapSafeSanityFeaturedImage,
+  mapSafeSanityTags,
+} from '@/lib/articles/dedupe';
 import type { Post } from '@/lib/types';
 
 export async function GET() {
@@ -16,26 +22,10 @@ export async function GET() {
           ? Math.max(1, Math.ceil(a.wordCount / 200))
           : undefined,
       date: a.publishedAt || a._createdAt,
-      author: a.author && 'name' in a.author ? { node: { name: a.author.name } } : undefined,
-      featuredImage:
-        a.externalImageUrl || a.featuredImage
-          ? {
-              node: {
-                sourceUrl: a.externalImageUrl || a.featuredImage?.asset?.url || '',
-                altText: a.featuredImage?.alt || a.title,
-              },
-            }
-          : undefined,
-      categories: Array.isArray(a.categories)
-        ? {
-            nodes: a.categories
-              .filter((c): c is Extract<typeof c, { name: string }> => 'name' in c && 'slug' in c)
-              .map((c) => ({ name: c.name, slug: c.slug.current })),
-          }
-        : undefined,
-      tags: Array.isArray(a.tags)
-        ? { nodes: a.tags.map((t) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) }
-        : undefined,
+      author: mapSafeSanityAuthor(a.author),
+      featuredImage: mapSafeSanityFeaturedImage(a),
+      categories: mapSafeSanityCategories(a.categories),
+      tags: mapSafeSanityTags(a.tags),
       source: 'sanity',
     }));
 

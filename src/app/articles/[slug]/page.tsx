@@ -4,7 +4,13 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import Link from 'next/link';
 import { getSanityArticleBySlugCached } from '@/lib/articles/clients/sanity';
-import { convertPortableTextToHtml } from '@/lib/articles/dedupe';
+import {
+  convertPortableTextToHtml,
+  mapSafeSanityAuthor,
+  mapSafeSanityCategories,
+  mapSafeSanityFeaturedImage,
+  mapSafeSanityTags,
+} from '@/lib/articles/dedupe';
 import ArticleActionButtons from './ArticleActionButtons';
 import BackNavigation from '@/components/BackNavigation';
 import type { Post } from '@/lib/types';
@@ -44,16 +50,10 @@ async function getArticle(slug: string): Promise<Post | null> {
       excerpt: sanity.excerpt,
       content: contentHtml,
       date: sanity.publishedAt,
-      author: sanity.author && 'name' in sanity.author ? { node: { name: sanity.author.name } } : undefined,
-      featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
-        ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url || '', altText: sanity.featuredImage?.alt || sanity.title } }
-        : undefined,
-      categories: sanity.categories ? {
-        nodes: sanity.categories
-          .filter((c: any) => c?.name && c?.slug)
-          .map((c: any) => ({ name: c.name, slug: c.slug.current || c.slug }))
-      } : undefined,
-      tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
+      author: mapSafeSanityAuthor(sanity.author),
+      featuredImage: mapSafeSanityFeaturedImage(sanity),
+      categories: mapSafeSanityCategories(sanity.categories),
+      tags: mapSafeSanityTags(sanity.tags),
     };
     console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
     return mapped;

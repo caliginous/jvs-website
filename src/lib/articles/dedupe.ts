@@ -37,43 +37,83 @@ export interface UnifiedArticle {
   updatedAt?: string;
 }
 
+/** Safely extract valid category `{ name, slug }` nodes from GROQ results (skips null/incomplete refs). */
+export function mapSafeSanityCategories(
+  categories: unknown,
+): UnifiedArticle['categories'] | undefined {
+  if (!Array.isArray(categories)) return undefined;
+  const nodes: Array<{ name: string; slug: string }> = [];
+  for (const cat of categories) {
+    if (!cat || typeof cat !== 'object') continue;
+    const rec = cat as { name?: unknown; slug?: unknown };
+    if (typeof rec.name !== 'string' || !rec.name.trim()) continue;
+    const rawSlug =
+      rec.slug && typeof rec.slug === 'object'
+        ? (rec.slug as { current?: unknown }).current
+        : rec.slug;
+    if (typeof rawSlug !== 'string' || !rawSlug.trim()) continue;
+    nodes.push({ name: rec.name, slug: rawSlug });
+  }
+  return nodes.length > 0 ? { nodes } : undefined;
+}
+
+/** Safely extract valid tag nodes from GROQ results (skips null/empty values). */
+export function mapSafeSanityTags(tags: unknown): UnifiedArticle['tags'] | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  const nodes = tags
+    .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    .map((tag) => ({
+      name: tag,
+      slug: tag.toLowerCase().replace(/\s+/g, '-'),
+    }));
+  return nodes.length > 0 ? { nodes } : undefined;
+}
+
+/** Safely extract optional author name from GROQ results. */
+export function mapSafeSanityAuthor(author: unknown): UnifiedArticle['author'] | undefined {
+  if (!author || typeof author !== 'object') return undefined;
+  const name = (author as { name?: unknown }).name;
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+  return { node: { name } };
+}
+
+/** Safely extract optional featured image URL from externalImageUrl or expanded asset. */
+export function mapSafeSanityFeaturedImage(
+  sanityArticle: Pick<SanityArticle, 'title' | 'featuredImage' | 'externalImageUrl'>,
+): UnifiedArticle['featuredImage'] | undefined {
+  const externalUrl =
+    typeof sanityArticle.externalImageUrl === 'string' && sanityArticle.externalImageUrl.trim()
+      ? sanityArticle.externalImageUrl
+      : undefined;
+  const assetUrl =
+    sanityArticle.featuredImage &&
+    typeof sanityArticle.featuredImage === 'object' &&
+    sanityArticle.featuredImage.asset &&
+    typeof sanityArticle.featuredImage.asset === 'object' &&
+    typeof sanityArticle.featuredImage.asset.url === 'string' &&
+    sanityArticle.featuredImage.asset.url.trim()
+      ? sanityArticle.featuredImage.asset.url
+      : undefined;
+  const sourceUrl = externalUrl || assetUrl;
+  if (!sourceUrl) return undefined;
+  const altText =
+    sanityArticle.featuredImage &&
+    typeof sanityArticle.featuredImage === 'object' &&
+    typeof sanityArticle.featuredImage.alt === 'string' &&
+    sanityArticle.featuredImage.alt.trim()
+      ? sanityArticle.featuredImage.alt
+      : sanityArticle.title;
+  return { node: { sourceUrl, altText } };
+}
+
 // Normalize Sanity article to unified format
 export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArticle {
   // Convert Portable Text content to HTML string
   const contentHtml = sanityArticle.content ? convertPortableTextToHtml(sanityArticle.content) : '';
-  
-  // Convert Sanity categories to WordPress format
-  const categories = sanityArticle.categories ? {
-    nodes: sanityArticle.categories
-      .filter((cat): cat is Extract<typeof cat, { name: string }> => 'name' in cat && 'slug' in cat)
-      .map(cat => ({
-        name: cat.name,
-        slug: cat.slug.current,
-      }))
-  } : undefined;
-
-  // Convert Sanity tags to WordPress format
-  const tags = sanityArticle.tags ? {
-    nodes: sanityArticle.tags.map(tag => ({
-      name: tag,
-      slug: tag.toLowerCase().replace(/\s+/g, '-'),
-    }))
-  } : undefined;
-
-  // Convert Sanity author to WordPress format
-  const author = sanityArticle.author && 'name' in sanityArticle.author ? {
-    node: {
-      name: sanityArticle.author.name,
-    }
-  } : undefined;
-
-  // Convert Sanity featured image to WordPress format
-  const featuredImage = sanityArticle.featuredImage ? {
-    node: {
-      sourceUrl: sanityArticle.externalImageUrl || sanityArticle.featuredImage.asset.url || '',
-      altText: sanityArticle.featuredImage.alt || sanityArticle.title,
-    }
-  } : undefined;
+  const categories = mapSafeSanityCategories(sanityArticle.categories);
+  const tags = mapSafeSanityTags(sanityArticle.tags);
+  const author = mapSafeSanityAuthor(sanityArticle.author);
+  const featuredImage = mapSafeSanityFeaturedImage(sanityArticle);
 
   const readingTimeMinutes =
     typeof sanityArticle.wordCount === 'number' && sanityArticle.wordCount > 0
