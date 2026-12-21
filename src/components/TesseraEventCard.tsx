@@ -4,7 +4,11 @@ import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import type { TesseraEvent } from '@/lib/types';
-import { getTesseraBookingTarget, getTesseraEventPageHref } from '@/lib/tessera-api';
+import {
+  getTesseraEventPageHref,
+  isValidOccurrenceDate,
+  resolveTesseraDisplayState,
+} from '@/lib/tessera-api';
 
 interface TesseraEventCardProps {
   event: TesseraEvent;
@@ -36,7 +40,10 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
   // Format date for display (using London timezone for consistency with tickets)
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
-    
+    if (Number.isNaN(date.getTime())) {
+      return 'Date TBC';
+    }
+
     // Use Intl.DateTimeFormat with London timezone to match tickets website
     return new Intl.DateTimeFormat('en-GB', {
       weekday: 'short',
@@ -49,32 +56,28 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
     }).format(date);
   };
 
-  // Get the date to display (use nextDate if available, otherwise use first date from dates array)
-  const getDisplayDate = () => {
-    if (event.nextDate) {
-      return event.nextDate;
-    }
-    
-    // For past events, use the first date from the dates array
-    if (event.dates && event.dates.length > 0) {
-      return event.dates[0].date;
-    }
-    
-    return null;
-  };
-  const displayDate = getDisplayDate();
+  const displayState = resolveTesseraDisplayState(event);
+  const displayDate =
+    displayState.cardDisplayDate && isValidOccurrenceDate(displayState.cardDisplayDate)
+      ? displayState.cardDisplayDate
+      : null;
 
-  const unavailable = event.isSoldOut || !event.hasAvailableTickets;
-  const bookingTarget = getTesseraBookingTarget(event);
+  const { bookingTarget, canJoinWaitlist } = displayState;
+  const markedUnavailable = event.isSoldOut || !event.hasAvailableTickets;
+  const showWaitlistCta = markedUnavailable && canJoinWaitlist;
   // Never let event.url bypass occurrence disambiguation or eligibility checks.
-  const href = unavailable ? getTesseraEventPageHref(event) : bookingTarget.href;
-  const ctaLabel = unavailable
+  const href = markedUnavailable
+    ? getTesseraEventPageHref(event)
+    : bookingTarget.href;
+  const ctaLabel = showWaitlistCta
     ? 'Sold out — details & waitlist'
-    : bookingTarget.kind === 'booking'
-      ? 'Get Tickets'
-      : bookingTarget.kind === 'chooser'
-        ? 'Choose date'
-        : 'View details';
+    : markedUnavailable
+      ? 'View details'
+      : bookingTarget.kind === 'event-url' || bookingTarget.kind === 'booking'
+        ? 'Get Tickets'
+        : bookingTarget.kind === 'chooser'
+          ? 'Choose date'
+          : 'View details';
 
   return (
     <div className="bg-white rounded-lg shadow-lg overflow-hidden hover:shadow-xl transition-shadow duration-300 h-full flex flex-col">
@@ -121,7 +124,7 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
           <Link
             href={href}
             className={`block w-full py-3 px-4 rounded-lg font-semibold text-sm text-center transition-colors ${
-              unavailable
+              showWaitlistCta
                 ? 'bg-[#1f4d1a] hover:bg-[#163814] text-white shadow-md hover:shadow-lg'
                 : 'bg-green-600 hover:bg-green-700 text-white'
             }`}

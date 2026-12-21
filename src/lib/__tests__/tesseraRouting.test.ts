@@ -45,9 +45,14 @@ function makeEvent(overrides: Partial<TesseraEvent>): TesseraEvent {
 describe('R1-01 Tessera routing and occurrence preservation', () => {
   const originalFetch = global.fetch;
 
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-21T12:00:00.000Z'));
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
     mockRedirect.mockClear();
+    jest.useRealTimers();
   });
 
   function mockFeed(events: TesseraEvent[]) {
@@ -75,8 +80,10 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
     expect(resolved?.requestedDateId).toBe(43);
     expect(resolved?.ambiguous).toBe(false);
 
+    // 43 is the unique earliest upcoming occurrence (42 is past), so Tessera's
+    // event page preserves full booking, donation, availability & waitlist parity.
     await expect(TicketPage({ params: Promise.resolve({ slug: '43' }) })).rejects.toThrow(
-      `NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/booking/43`,
+      `NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/events/dinner`,
     );
   });
 
@@ -94,7 +101,7 @@ describe('R1-01 Tessera routing and occurrence preservation', () => {
     ]);
 
     await expect(TicketPage({ params: Promise.resolve({ slug: 'dinner' }) })).rejects.toThrow(
-      `NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/booking/43`,
+      `NEXT_REDIRECT:${TESSERA_PUBLIC_ORIGIN}/events/dinner`,
     );
   });
 

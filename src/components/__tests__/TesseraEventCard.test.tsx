@@ -68,9 +68,11 @@ describe('R1-01/R1-07 TesseraEventCard booking link safety with populated event.
       />,
     );
 
+    // 43 is the unique earliest upcoming occurrence (42 is past), so preserve
+    // Tessera's full-featured event URL instead of regressing to /booking/43.
     expect(screen.getByRole('link', { name: /get tickets/i })).toHaveAttribute(
       'href',
-      `${TESSERA_PUBLIC_ORIGIN}/booking/43`,
+      `${TESSERA_PUBLIC_ORIGIN}/events/dinner`,
     );
   });
 

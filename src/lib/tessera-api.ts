@@ -93,16 +93,34 @@ export interface ResolvedTesseraEvent {
   requestedDateId: number | null;
   explicitParentKind: boolean;
   ambiguous: boolean;
+  hasSlugCollision: boolean;
   candidates: TesseraEvent[];
   candidateMatches: TesseraEventCandidate[];
 }
 
 export type TesseraBookingTarget =
+  | { kind: 'event-url'; dateId: number; href: string }
   | { kind: 'booking'; dateId: number; href: string }
   | { kind: 'chooser'; href: string }
   | { kind: 'non-bookable'; href: string };
 
 export type TesseraOccurrence = NonNullable<TesseraEvent['dates']>[number];
+
+export interface TesseraDisplayState {
+  selectedOccurrence: TesseraOccurrence | null;
+  confirmedDate: string | null;
+  cardDisplayDate: string | null;
+  isBookable: boolean;
+  isUpcoming: boolean;
+  isPastOccurrence: boolean;
+  requestedOtherDate: boolean;
+  bookingTarget: TesseraBookingTarget;
+  bookableOccurrences: TesseraOccurrence[];
+  needsOccurrenceChooser: boolean;
+  hasNoBookableDates: boolean;
+  safeEventUrl: string | null;
+  canJoinWaitlist: boolean;
+}
 
 function parseDateParam(value: QueryParamValue): number | null | 'invalid' {
   if (Array.isArray(value)) return 'invalid';
@@ -140,24 +158,79 @@ export function isOccurrenceBookable(
   return Date.parse(occurrence.date) > nowMs;
 }
 
-/** Build an unambiguous internal event URL that preserves occurrence or parent identity. */
+/** True when a slugless event's numeric ID collides with another event's numeric slug. */
+export function hasNumericSlugCollision(
+  event: TesseraEvent,
+  allEvents: TesseraEvent[],
+): boolean {
+  if (event.slug) return false;
+  const idStr = String(event.id);
+  return allEvents.some((other) => other.id !== event.id && other.slug === idStr);
+}
+
+/**
+ * Return a verified Tessera event page URL (preserving valid attribution query
+ * params from `event.url`), or `null` when a slugless event collides with
+ * another event's numeric slug and `event.url` does not use `/e/<id>`.
+ */
+export function getSafeTesseraEventUrl(
+  event: TesseraEvent,
+  options?: { hasSlugCollision?: boolean },
+): string | null {
+  const hasSlugCollision = options?.hasSlugCollision ?? false;
+  const idSeg = encodeURIComponent(String(event.id));
+  const slugSeg = event.slug ? encodeURIComponent(event.slug) : null;
+
+  if (event.url && typeof event.url === 'string') {
+    try {
+      const parsed = new URL(event.url);
+      if (parsed.origin === TESSERA_PUBLIC_ORIGIN) {
+        const isExplicitParentRoute = parsed.pathname === `/e/${idSeg}`;
+        const isExpectedSlugRoute = slugSeg
+          ? parsed.pathname === `/events/${slugSeg}` || parsed.pathname === `/events/${event.slug}`
+          : false;
+        const isExpectedIdRoute = !slugSeg && parsed.pathname === `/events/${idSeg}`;
+
+        if (isExplicitParentRoute || isExpectedSlugRoute || (isExpectedIdRoute && !hasSlugCollision)) {
+          return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+        }
+      }
+    } catch {
+      // Ignore malformed event.url and fall back below.
+    }
+  }
+
+  if (hasSlugCollision) {
+    return null;
+  }
+  return `${TESSERA_PUBLIC_ORIGIN}/events/${slugSeg ?? idSeg}`;
+}
+
+/**
+ * Build an unambiguous internal event URL that preserves occurrence or parent
+ * identity. Explicit `kind: 'event'` always uses `event.id` (never `event.slug`)
+ * so numeric slugs can never masquerade as another event's parent ID.
+ */
 export function getTesseraEventPageHref(
   event: TesseraEvent,
   options?: { dateId?: number | null; kind?: 'event' },
 ): string {
-  const safeSegment = encodeURIComponent(event.slug ?? String(event.id));
+  const forceParentId = options?.kind === 'event' || !event.slug;
+  const safeSegment = encodeURIComponent(forceParentId ? String(event.id) : (event.slug as string));
+  const params = new URLSearchParams();
+  if (forceParentId) {
+    params.set('kind', 'event');
+  }
   if (options?.dateId != null) {
-    return `/events/${safeSegment}?date=${encodeURIComponent(String(options.dateId))}`;
+    params.set('date', String(options.dateId));
   }
-  if (!event.slug || options?.kind === 'event') {
-    return `/events/${safeSegment}?kind=event`;
-  }
-  return `/events/${safeSegment}`;
+  const qs = params.toString();
+  return qs ? `/events/${safeSegment}?${qs}` : `/events/${safeSegment}`;
 }
 
 /**
- * Build a shareable / canonical event URL that preserves selected occurrence or
- * parent disambiguation while excluding tracking and unrelated query parameters.
+ * Build a shareable / canonical event URL that preserves selected occurrence
+ * and parent disambiguation while excluding tracking and unrelated query params.
  */
 export function getTesseraShareUrl(
   siteOrigin: string,
@@ -166,10 +239,11 @@ export function getTesseraShareUrl(
 ): string {
   const base = `${siteOrigin.replace(/\/$/, '')}/events/${encodeURIComponent(slug)}`;
   const params = new URLSearchParams();
+  if (options?.explicitParentKind) {
+    params.set('kind', 'event');
+  }
   if (options?.dateId != null) {
     params.set('date', String(options.dateId));
-  } else if (options?.explicitParentKind) {
-    params.set('kind', 'event');
   }
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
@@ -177,7 +251,7 @@ export function getTesseraShareUrl(
 
 /**
  * Return the single occurrence matching `event.nextDate`, or null when missing,
- * invalid, or ambiguous (multiple occurrences sharing the same timestamp).
+ * invalid, unmatched, or ambiguous (multiple occurrences sharing the timestamp).
  */
 export function findUniqueNextDateEntry(event: TesseraEvent): TesseraOccurrence | null {
   if (!isValidOccurrenceDate(event.nextDate) || !event.dates?.length) return null;
@@ -186,6 +260,25 @@ export function findUniqueNextDateEntry(event: TesseraEvent): TesseraOccurrence 
     (d) => isValidOccurrenceDate(d.date) && Date.parse(d.date) === targetMs,
   );
   return matches.length === 1 ? matches[0] : null;
+}
+
+/**
+ * Return the single earliest upcoming valid occurrence, or null when there are
+ * none or when multiple occurrences share the earliest upcoming timestamp.
+ */
+export function findUniqueEarliestUpcomingOccurrence(
+  event: TesseraEvent,
+  nowMs: number = Date.now(),
+): TesseraOccurrence | null {
+  const upcoming = (event.dates ?? []).filter((d) => isOccurrenceBookable(d, nowMs));
+  if (upcoming.length === 0) return null;
+  let minMs = Infinity;
+  for (const occ of upcoming) {
+    const ms = Date.parse(occ.date as string);
+    if (ms < minMs) minMs = ms;
+  }
+  const earliest = upcoming.filter((d) => Date.parse(d.date as string) === minMs);
+  return earliest.length === 1 ? earliest[0] : null;
 }
 
 /** True when `event.nextDate` matches more than one occurrence timestamp. */
@@ -209,22 +302,44 @@ export function isRequestedDateDifferentFromNext(
 }
 
 /**
- * Compute a safe booking destination for an event. Never substitutes the parent
- * event id as a booking date id, never guesses among duplicate timestamps,
- * never treats an inconsistent single date without a matching nextDate as
- * confirmed, and never offers booking links for past, missing, or invalid dates.
+ * Compute a safe booking destination for an event.
+ * - Preserves the full-featured Tessera event page URL whenever the target
+ *   occurrence is the unique earliest upcoming occurrence (so free registration,
+ *   donations, live availability, waitlists, claims, and attribution work).
+ * - Never lets `event.url` bypass occurrence disambiguation or eligibility.
+ * - Routes explicit non-earliest future occurrences to `/booking/<dateId>`
+ *   (documented as dependent on Tessera T1 remediation for full parity).
+ * - Never offers booking links for past, missing, invalid, or colliding dates.
  */
 export function getTesseraBookingTarget(
   event: TesseraEvent,
   requestedDateId?: number | null,
   nowMs: number = Date.now(),
+  options?: { hasSlugCollision?: boolean },
 ): TesseraBookingTarget {
+  const earliestUpcoming = findUniqueEarliestUpcomingOccurrence(event, nowMs);
+  const safeEventUrl = getSafeTesseraEventUrl(event, options);
+  const kindOpt = options?.hasSlugCollision ? ('event' as const) : undefined;
+
   if (requestedDateId != null) {
     const requestedOccurrence = event.dates?.find((d) => d.id === requestedDateId);
     if (!isOccurrenceBookable(requestedOccurrence, nowMs)) {
       return {
         kind: 'non-bookable',
-        href: getTesseraEventPageHref(event, { dateId: requestedDateId }),
+        href: getTesseraEventPageHref(event, { dateId: requestedDateId, kind: kindOpt }),
+      };
+    }
+    if (earliestUpcoming && earliestUpcoming.id === requestedDateId) {
+      if (safeEventUrl) {
+        return {
+          kind: 'event-url',
+          dateId: requestedDateId,
+          href: safeEventUrl,
+        };
+      }
+      return {
+        kind: 'non-bookable',
+        href: getTesseraEventPageHref(event, { dateId: requestedDateId, kind: 'event' }),
       };
     }
     return {
@@ -236,10 +351,22 @@ export function getTesseraBookingTarget(
 
   const nextEntry = findUniqueNextDateEntry(event);
   if (nextEntry && isOccurrenceBookable(nextEntry, nowMs)) {
+    if (earliestUpcoming && earliestUpcoming.id === nextEntry.id) {
+      if (safeEventUrl) {
+        return {
+          kind: 'event-url',
+          dateId: nextEntry.id,
+          href: safeEventUrl,
+        };
+      }
+      return {
+        kind: 'non-bookable',
+        href: getTesseraEventPageHref(event, { kind: 'event' }),
+      };
+    }
     return {
-      kind: 'booking',
-      dateId: nextEntry.id,
-      href: `${TESSERA_PUBLIC_ORIGIN}/booking/${nextEntry.id}`,
+      kind: 'chooser',
+      href: getTesseraEventPageHref(event, { kind: kindOpt }),
     };
   }
 
@@ -247,13 +374,88 @@ export function getTesseraBookingTarget(
   if (hasAnyBookableDate) {
     return {
       kind: 'chooser',
-      href: getTesseraEventPageHref(event),
+      href: getTesseraEventPageHref(event, { kind: kindOpt }),
     };
   }
 
   return {
     kind: 'non-bookable',
-    href: getTesseraEventPageHref(event),
+    href: getTesseraEventPageHref(event, { kind: kindOpt }),
+  };
+}
+
+/**
+ * Centralised occurrence selection and display/waitlist eligibility state shared
+ * across cards, event pages, metadata, and ticket redirects.
+ */
+export function resolveTesseraDisplayState(
+  event: TesseraEvent,
+  options?: { requestedDateId?: number | null; nowMs?: number; hasSlugCollision?: boolean },
+): TesseraDisplayState {
+  const nowMs = options?.nowMs ?? Date.now();
+  const requestedDateId = options?.requestedDateId ?? null;
+  const hasSlugCollision = options?.hasSlugCollision ?? false;
+  const requestedOtherDate = isRequestedDateDifferentFromNext(event, requestedDateId);
+
+  const selectedOccurrence =
+    requestedDateId != null
+      ? (event.dates?.find((d) => d.id === requestedDateId) ?? null)
+      : findUniqueNextDateEntry(event);
+
+  const confirmedDate =
+    selectedOccurrence && isValidOccurrenceDate(selectedOccurrence.date)
+      ? selectedOccurrence.date
+      : null;
+
+  let cardDisplayDate: string | null = confirmedDate;
+  if (
+    cardDisplayDate == null &&
+    requestedDateId == null &&
+    event.nextDate == null &&
+    event.dates &&
+    event.dates.length > 0
+  ) {
+    const validDates = event.dates.filter((d) => isValidOccurrenceDate(d.date));
+    if (validDates.length > 0 && validDates.every((d) => !isOccurrenceBookable(d, nowMs))) {
+      // Preserve historical date display for past-only events when nextDate is absent.
+      cardDisplayDate = validDates[0].date as string;
+    }
+  }
+
+  const isBookable = isOccurrenceBookable(selectedOccurrence, nowMs);
+  const isUpcoming = confirmedDate != null && isBookable;
+  const isPastOccurrence = confirmedDate != null && !isBookable;
+
+  const bookingTarget = getTesseraBookingTarget(event, requestedDateId, nowMs, {
+    hasSlugCollision,
+  });
+  const bookableOccurrences = (event.dates ?? []).filter((d) => isOccurrenceBookable(d, nowMs));
+  const needsOccurrenceChooser =
+    !requestedOtherDate && bookingTarget.kind === 'chooser' && bookableOccurrences.length > 0;
+  const hasNoBookableDates = !requestedOtherDate && bookingTarget.kind === 'non-bookable';
+  const safeEventUrl = getSafeTesseraEventUrl(event, { hasSlugCollision });
+  const canJoinWaitlist = Boolean(
+    event.isSoldOut &&
+      !requestedOtherDate &&
+      !needsOccurrenceChooser &&
+      isBookable &&
+      safeEventUrl,
+  );
+
+  return {
+    selectedOccurrence,
+    confirmedDate,
+    cardDisplayDate,
+    isBookable,
+    isUpcoming,
+    isPastOccurrence,
+    requestedOtherDate,
+    bookingTarget,
+    bookableOccurrences,
+    needsOccurrenceChooser,
+    hasNoBookableDates,
+    safeEventUrl,
+    canJoinWaitlist,
   };
 }
 
@@ -305,6 +507,7 @@ export async function resolveTesseraEventTargetFromPathSegment(
         requestedDateId: explicitDateId,
         explicitParentKind: true,
         ambiguous: false,
+        hasSlugCollision: hasNumericSlugCollision(targetEvent, allEvents),
         candidates: [targetEvent],
         candidateMatches: [
           {
@@ -328,6 +531,7 @@ export async function resolveTesseraEventTargetFromPathSegment(
         requestedDateId: explicitDateId,
         explicitParentKind: false,
         ambiguous: false,
+        hasSlugCollision: hasNumericSlugCollision(slugMatch, allEvents),
         candidates: [slugMatch],
         candidateMatches: [
           {
@@ -365,6 +569,7 @@ export async function resolveTesseraEventTargetFromPathSegment(
         requestedDateId: explicitDateId,
         explicitParentKind: false,
         ambiguous: false,
+        hasSlugCollision: hasNumericSlugCollision(targetEvent, allEvents),
         candidates: [targetEvent],
         candidateMatches: [
           {
@@ -422,6 +627,7 @@ export async function resolveTesseraEventTargetFromPathSegment(
       requestedDateId: dateMatches.length > 0 ? numericId : null,
       explicitParentKind: false,
       ambiguous: candidates.length > 1,
+      hasSlugCollision: hasNumericSlugCollision(primary, allEvents),
       candidates,
       candidateMatches,
     };

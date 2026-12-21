@@ -158,7 +158,7 @@ describe('R1-01a/b/c EventPage rendered behaviour', () => {
     expect(screen.getAllByText(/15 July 2027.*19:00/).length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: /purchase tickets/i })).toHaveAttribute(
       'href',
-      `${TESSERA_PUBLIC_ORIGIN}/booking/700`,
+      `${TESSERA_PUBLIC_ORIGIN}/events/dinner`,
     );
   });
 

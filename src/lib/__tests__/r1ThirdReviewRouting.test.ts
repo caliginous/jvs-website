@@ -268,8 +268,13 @@ describe('R1-09 past, undated, invalid and mixed occurrence eligibility', () => 
 describe('R1-13 event sharing URL preserves selected occurrence and strips tracking', () => {
   const originalFetch = global.fetch;
 
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-21T12:00:00.000Z'));
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
+    jest.useRealTimers();
   });
 
   it('preserves ?date=556 in og:url and canonical, excludes utm_source, and re-resolves to 556', async () => {

@@ -1,9 +1,7 @@
 import { redirect } from 'next/navigation';
 import {
-  getTesseraBookingTarget,
   getTesseraEventPageHref,
-  isOccurrenceBookable,
-  isRequestedDateDifferentFromNext,
+  resolveTesseraDisplayState,
   resolveTesseraEventTargetFromPathSegment,
 } from '@/lib/tessera-api';
 
@@ -28,23 +26,25 @@ export default async function TicketPage({ params, searchParams }: TicketPagePro
     redirect(`/events/${encodeURIComponent(slug)}`);
   }
 
-  const { event, requestedDateId } = resolved;
+  const { event, requestedDateId, hasSlugCollision } = resolved;
+  const kindOpt = hasSlugCollision ? ('event' as const) : undefined;
+  const displayState = resolveTesseraDisplayState(event, {
+    requestedDateId,
+    hasSlugCollision,
+  });
 
   if (requestedDateId != null) {
-    const requestedOccurrence = event.dates?.find((d) => d.id === requestedDateId);
-    if (!isOccurrenceBookable(requestedOccurrence)) {
-      redirect(getTesseraEventPageHref(event, { dateId: requestedDateId }));
+    if (!displayState.isBookable) {
+      redirect(getTesseraEventPageHref(event, { dateId: requestedDateId, kind: kindOpt }));
     }
-    if (isRequestedDateDifferentFromNext(event, requestedDateId)) {
-      const target = getTesseraBookingTarget(event, requestedDateId);
-      redirect(target.href);
+    if (displayState.requestedOtherDate) {
+      redirect(displayState.bookingTarget.href);
     }
   }
 
   if (event.isSoldOut || !event.hasAvailableTickets) {
-    redirect(getTesseraEventPageHref(event));
+    redirect(getTesseraEventPageHref(event, { kind: kindOpt }));
   }
 
-  const target = getTesseraBookingTarget(event, requestedDateId);
-  redirect(target.href);
+  redirect(displayState.bookingTarget.href);
 }

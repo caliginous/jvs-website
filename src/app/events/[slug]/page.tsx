@@ -5,18 +5,14 @@ import Footer from '@/components/Footer';
 import Link from 'next/link';
 import {
   fetchTesseraEvents,
-  findUniqueNextDateEntry,
-  getTesseraBookingTarget,
   getTesseraShareUrl,
-  hasAmbiguousNextDate,
   isOccurrenceBookable,
-  isRequestedDateDifferentFromNext,
   isValidOccurrenceDate,
+  resolveTesseraDisplayState,
   resolveTesseraEventTargetFromPathSegment,
   TESSERA_PUBLIC_ORIGIN,
 } from '@/lib/tessera-api';
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
-import type { TesseraEvent } from '@/lib/types';
 
 // Revalidate individual event pages every hour
 export const revalidate = 3600;
@@ -36,21 +32,12 @@ function plainTextFromHtml(html: string): string {
     .slice(0, 300);
 }
 
-function isValidDateString(dateString: string | null | undefined): dateString is string {
-  if (!dateString) return false;
-  return !Number.isNaN(Date.parse(dateString));
-}
-
-// Helper function to check if event occurrence is upcoming
-function isUpcoming(dateString: string): boolean {
-  const eventDate = new Date(dateString);
-  const now = new Date();
-  return eventDate.getTime() > now.getTime();
-}
-
 // Helper function to format date (using London timezone for consistency)
 function formatDate(dateString: string): string {
   const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) {
+    return 'Date TBC';
+  }
 
   return new Intl.DateTimeFormat('en-GB', {
     weekday: 'long',
@@ -61,24 +48,6 @@ function formatDate(dateString: string): string {
     minute: '2-digit',
     timeZone: 'Europe/London',
   }).format(date);
-}
-
-function getSelectedOccurrenceDate(
-  event: TesseraEvent,
-  requestedDateId: number | null,
-): string | null {
-  if (requestedDateId != null) {
-    const match = event.dates?.find((d) => d.id === requestedDateId);
-    return isValidDateString(match?.date) ? match.date : null;
-  }
-  const uniqueNext = findUniqueNextDateEntry(event);
-  if (uniqueNext && isValidDateString(uniqueNext.date)) {
-    return uniqueNext.date;
-  }
-  if (!hasAmbiguousNextDate(event) && isValidDateString(event.nextDate)) {
-    return event.nextDate;
-  }
-  return null;
 }
 
 interface EventPageProps {
@@ -108,8 +77,12 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
     };
   }
 
-  const { event, requestedDateId, explicitParentKind } = resolved;
-  const selectedDate = getSelectedOccurrenceDate(event, requestedDateId);
+  const { event, requestedDateId, explicitParentKind, hasSlugCollision } = resolved;
+  const displayState = resolveTesseraDisplayState(event, {
+    requestedDateId,
+    hasSlugCollision,
+  });
+  const selectedDate = displayState.confirmedDate;
   const formattedSelectedDate = selectedDate ? formatDate(selectedDate) : null;
   const title = formattedSelectedDate ? `${event.title} - ${formattedSelectedDate}` : event.title;
   const baseDescription = event.description
@@ -218,7 +191,7 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                   <span className="block text-lg font-semibold text-gray-900">
                     {candidate.event.title}
                   </span>
-                  {isValidDateString(matchedDate) && (
+                  {isValidOccurrenceDate(matchedDate) && (
                     <span className="mt-1 block text-sm text-gray-600">
                       {formatDate(matchedDate)}
                     </span>
@@ -233,19 +206,21 @@ export default async function EventPage({ params, searchParams }: EventPageProps
     );
   }
 
-  const { event, requestedDateId } = resolved;
-  const requestedOtherDate = isRequestedDateDifferentFromNext(event, requestedDateId);
-  const eventDate = getSelectedOccurrenceDate(event, requestedDateId);
-  const hasSelectedDate = eventDate != null;
-  const isEventUpcoming = eventDate ? isUpcoming(eventDate) : false;
-  const isPastOccurrence = hasSelectedDate && !isEventUpcoming;
-
-  const bookingTarget = getTesseraBookingTarget(event, requestedDateId);
-  const bookableOccurrences = (event.dates ?? []).filter((d) => isOccurrenceBookable(d));
-  const needsOccurrenceChooser =
-    !requestedOtherDate && bookingTarget.kind === 'chooser' && bookableOccurrences.length > 0;
-  const hasNoBookableDates =
-    !requestedOtherDate && bookingTarget.kind === 'non-bookable';
+  const { event, requestedDateId, hasSlugCollision } = resolved;
+  const {
+    confirmedDate: eventDate,
+    isUpcoming: isEventUpcoming,
+    isPastOccurrence,
+    requestedOtherDate,
+    bookingTarget,
+    needsOccurrenceChooser,
+    hasNoBookableDates,
+    safeEventUrl,
+    canJoinWaitlist,
+  } = resolveTesseraDisplayState(event, {
+    requestedDateId,
+    hasSlugCollision,
+  });
 
   // Parse ticket types for display (nextDate summary only — never applied to a different occurrence)
   const ticketTypes = requestedOtherDate ? [] : event.categories || [];
@@ -441,7 +416,8 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                 </div>
               )}
 
-              {hasNoBookableDates && !isPastOccurrence && (
+              {(hasNoBookableDates || (requestedOtherDate && bookingTarget.kind === 'non-bookable')) &&
+                !isPastOccurrence && (
                 <div className="mb-8 rounded-lg border border-gray-200 bg-gray-50 p-6">
                   <p className="font-medium text-gray-800">
                     There are no upcoming bookable dates for this event right now.
@@ -462,7 +438,8 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                     Back to Events
                   </Link>
 
-                  {isPastOccurrence ? null : requestedOtherDate && bookingTarget.kind === 'booking' ? (
+                  {isPastOccurrence ? null : requestedOtherDate &&
+                    (bookingTarget.kind === 'booking' || bookingTarget.kind === 'event-url') ? (
                     <a
                       href={bookingTarget.href}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
@@ -470,15 +447,15 @@ export default async function EventPage({ params, searchParams }: EventPageProps
                     >
                       Check availability &amp; book
                     </a>
-                  ) : needsOccurrenceChooser ? null : event.isSoldOut ? (
+                  ) : needsOccurrenceChooser ? null : canJoinWaitlist && safeEventUrl ? (
                     <a
-                      href={`${TESSERA_PUBLIC_ORIGIN}/events/${encodeURIComponent(event.slug ?? String(event.id))}`}
+                      href={safeEventUrl}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
                       style={{ backgroundColor: '#1f4d1a', color: 'white' }}
                     >
                       Join waitlist
                     </a>
-                  ) : bookingTarget.kind === 'booking' ? (
+                  ) : bookingTarget.kind === 'event-url' || bookingTarget.kind === 'booking' ? (
                     <a
                       href={bookingTarget.href}
                       className="inline-flex items-center justify-center px-8 py-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold transition-colors duration-200 shadow-lg hover:shadow-xl"
