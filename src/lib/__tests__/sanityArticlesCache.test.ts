@@ -4,13 +4,17 @@ const mockFetch = jest.fn();
 const cacheStore = new Map<string, { value: unknown; tags: string[] }>();
 
 jest.mock('@sanity/client', () => ({
-  createClient: () => ({ fetch: (...args: any[]) => mockFetch(...args) }),
+  createClient: () => ({ fetch: (...args: unknown[]) => mockFetch(...args) }),
 }));
 
 jest.mock('next/cache', () => ({
-  unstable_cache: (fn: (...args: any[]) => Promise<any>, keyParts: string[], opts?: { tags?: string[] }) => {
+  unstable_cache: (
+    fn: (...args: unknown[]) => Promise<unknown>,
+    keyParts: string[],
+    opts?: { tags?: string[] },
+  ) => {
     const tags = opts?.tags ?? [];
-    return async (...args: any[]) => {
+    return async (...args: unknown[]) => {
       const key = `${keyParts.join(':')}:${JSON.stringify(args)}`;
       const cached = cacheStore.get(key);
       if (cached) return cached.value;

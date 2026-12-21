@@ -5,8 +5,8 @@ const mockRevalidateTag = jest.fn();
 const mockRevalidatePath = jest.fn();
 
 jest.mock('next/cache', () => ({
-  revalidateTag: (...args: any[]) => mockRevalidateTag(...args),
-  revalidatePath: (...args: any[]) => mockRevalidatePath(...args),
+  revalidateTag: (...args: unknown[]) => mockRevalidateTag(...args),
+  revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
 }));
 
 import { POST } from '@/app/api/revalidate-events/route';

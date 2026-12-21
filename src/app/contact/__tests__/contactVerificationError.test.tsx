@@ -1,14 +1,28 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 
-jest.mock('@/components/Navbar', () => () => <nav />);
-jest.mock('@/components/Footer', () => () => <footer />);
+jest.mock('@/components/Navbar', () => {
+  function MockNavbar() {
+    return <nav />;
+  }
+  return MockNavbar;
+});
+
+jest.mock('@/components/Footer', () => {
+  function MockFooter() {
+    return <footer />;
+  }
+  return MockFooter;
+});
+
 jest.mock('@/hooks/useEmailSettings', () => ({
   useEmailSettings: () => ({ infoEmail: 'info@jvs.org.uk', loading: false }),
 }));
+
 jest.mock('@marsidev/react-turnstile', () => ({
   Turnstile: () => <div data-testid="turnstile" />,
 }));
+
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams('error=verification-required'),
 }));

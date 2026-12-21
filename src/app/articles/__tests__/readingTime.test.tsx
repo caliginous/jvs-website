@@ -2,13 +2,29 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { normalizeSanityArticle } from '@/lib/articles/dedupe';
 import ArticlesClient from '@/app/articles/ArticlesClient';
+import type { Post } from '@/lib/types';
 
-jest.mock('next/image', () => (props: any) => <img {...props} alt={props.alt || ''} />);
-jest.mock('next/link', () => ({ href, children, ...rest }: any) => (
-  <a href={href} {...rest}>
-    {children}
-  </a>
-));
+jest.mock('next/image', () => {
+  function MockImage({ alt, src }: { alt?: string; src: string }) {
+    return <span role="img" aria-label={alt || ''} data-src={src} />;
+  }
+  return MockImage;
+});
+
+jest.mock('next/link', () => {
+  function MockLink({
+    href,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+    return (
+      <a href={href} {...rest}>
+        {children}
+      </a>
+    );
+  }
+  return MockLink;
+});
 
 describe('R1-06 article card reading time', () => {
   it('computes distinct reading times from lightweight wordCount metadata without content', () => {
@@ -54,11 +70,8 @@ describe('R1-06 article card reading time', () => {
     expect(longArticle.readingTimeMinutes).toBe(7);
     expect(unknownArticle.readingTimeMinutes).toBeUndefined();
 
-    render(
-      <ArticlesClient
-        initialArticles={[shortArticle, longArticle, unknownArticle] as any}
-      />,
-    );
+    const posts: Post[] = [shortArticle, longArticle, unknownArticle];
+    render(<ArticlesClient initialArticles={posts} />);
 
     expect(screen.getByText('1 MIN')).toBeInTheDocument();
     expect(screen.getByText('7 MIN')).toBeInTheDocument();
