@@ -12,15 +12,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -55,7 +58,20 @@ describe('Newsletter API Routes', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('turnstile')) return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
-      if (url.includes('mailchimp')) return Promise.resolve(new Response(JSON.stringify({ status: 'pending' }), { status: 200 }))
+      if (url.includes('mailchimp')) {
+        const listId = url.includes(EVENTS_AUDIENCE_ID) ? EVENTS_AUDIENCE_ID : NEWSLETTER_AUDIENCE_ID
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'mc-1',
+              email_address: 'synth-nl@example.com',
+              list_id: listId,
+              status: 'pending',
+            }),
+            { status: 200 },
+          ),
+        )
+      }
       throw new Error(`Unexpected fetch: ${url}`)
     })
   })
@@ -171,24 +187,40 @@ describe('Newsletter API Routes', () => {
   })
 
   it('returns distinct 207 partial outcome in both failure directions without revealing member status or retrying', async () => {
-    // Newsletter succeeds, Events fails
+    // Newsletter succeeds, Events fails with 502 (uncertain)
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('turnstile')) return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
-      if (url.includes(NEWSLETTER_AUDIENCE_ID)) return Promise.resolve(new Response(JSON.stringify({ status: 'pending' }), { status: 200 }))
+      if (url.includes(NEWSLETTER_AUDIENCE_ID)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'mc-nl-1',
+              email_address: 'synth-nl@example.com',
+              list_id: NEWSLETTER_AUDIENCE_ID,
+              status: 'pending',
+            }),
+            { status: 200 },
+          ),
+        )
+      }
       return Promise.resolve(new Response(JSON.stringify({ title: 'Error', detail: 'DETAIL-SECRET' }), { status: 502 }))
     })
     const r1 = await newsletterPost(nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true, subscribeEvents: true }))
     expect(r1.status).toBe(207)
-    expect(await r1.json()).toMatchObject({
+    const d1 = await r1.json()
+    expect(d1).toMatchObject({
       outcome: 'partial',
       acceptedAudiences: ['newsletter'],
       failedAudiences: ['events'],
+      uncertainAudiences: ['events'],
       uncertain: true,
+      phase: 'provider',
     })
+    expect(d1.message).toMatch(/check your inbox before trying again/i)
     expect(mcCalls()).toHaveLength(2)
 
-    // Events succeeds, Newsletter fails
+    // Events succeeds (Member Exists), Newsletter fails with 400 (confirmed rejection)
     fetchMock.mockClear()
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
@@ -203,10 +235,95 @@ describe('Newsletter API Routes', () => {
       outcome: 'partial',
       acceptedAudiences: ['events'],
       failedAudiences: ['newsletter'],
+      uncertainAudiences: [],
       uncertain: false,
+      phase: 'provider',
     })
     expect(d2.message).not.toMatch(/already subscribed|member exists|unsubscribed/i)
     expect(mcCalls()).toHaveLength(2)
+  })
+
+  it('distinguishes pre-provider Turnstile unavailability (uncertain=false) and mixed Mailchimp outcomes', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) return Promise.reject(new Error('cf down'))
+      throw new Error('Mailchimp must not be called')
+    })
+    const tsDown = await newsletterPost(
+      nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true }),
+    )
+    expect(tsDown.status).toBe(503)
+    const tsData = await tsDown.json()
+    expect(tsData).toMatchObject({
+      outcome: 'unavailable',
+      acceptedAudiences: [],
+      failedAudiences: [],
+      uncertain: false,
+      phase: 'verification',
+    })
+    expect(tsData.error).not.toMatch(/inbox/i)
+    expect(mcCalls()).toHaveLength(0)
+
+    // Mixed: Newsletter confirmed rejected (400), Events timed out (AbortError)
+    fetchMock.mockClear()
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('turnstile')) return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      if (url.includes(NEWSLETTER_AUDIENCE_ID)) {
+        return Promise.resolve(new Response(JSON.stringify({ title: 'Invalid Resource' }), { status: 400 }))
+      }
+      return Promise.reject(Object.assign(new Error('timeout'), { name: 'AbortError' }))
+    })
+    const mixed = await newsletterPost(
+      nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true, subscribeEvents: true }),
+    )
+    expect(mixed.status).toBe(503)
+    expect(await mixed.json()).toMatchObject({
+      outcome: 'timeout',
+      acceptedAudiences: [],
+      failedAudiences: ['newsletter', 'events'],
+      uncertainAudiences: ['events'],
+      uncertain: true,
+      phase: 'provider',
+    })
+    expect(mcCalls()).toHaveLength(2)
+  })
+
+  it('rejects contradictory Turnstile success with error-codes and malformed Mailchimp 200s on both endpoints', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ success: true, 'error-codes': ['timeout-or-duplicate'] }), { status: 200 }),
+        )
+      }
+      throw new Error('Mailchimp must not be called')
+    })
+    const badTs = await newsletterPost(
+      nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true }),
+    )
+    expect(badTs.status).toBe(400)
+    expect(mcCalls()).toHaveLength(0)
+
+    // Malformed HTTP 200 from Mailchimp fails closed on both public and ticket-purchase routes.
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ status: 'unsubscribed' }), { status: 200 }))
+    })
+    const nlBad = await newsletterPost(
+      nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true }),
+    )
+    expect(nlBad.status).toBe(503)
+    expect(await nlBad.json()).toMatchObject({ outcome: 'unavailable', uncertain: true })
+
+    const tpBad = await ticketPurchasePost(
+      new NextRequest('https://www.jvs.org.uk/api/newsletter/ticket-purchase', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer test-reval-secret' },
+        body: JSON.stringify({ email: 'synth-nl@example.com', subscribeNewsletter: true }),
+      }),
+    )
+    expect(tpBad.status).toBe(502)
   })
 
   it('preserves the authenticated ticket-purchase API contract', async () => {

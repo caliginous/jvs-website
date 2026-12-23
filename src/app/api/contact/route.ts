@@ -142,7 +142,7 @@ This message was submitted via the JVS website contact form.
       {
         from: name,
         fromEmail: email,
-        to: process.env.CONTACT_EMAIL || 'info@jvs.org.uk',
+        to: process.env.CONTACT_EMAIL ? process.env.CONTACT_EMAIL.trim() : 'info@jvs.org.uk',
         subject: `JVS Contact Form: ${subject}`,
         text: emailContent,
       },

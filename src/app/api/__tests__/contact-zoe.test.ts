@@ -10,15 +10,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -115,6 +118,20 @@ describe('Contact Zoe API Route', () => {
     expect((await rRej.json()).error).toContain('zoe@jvs.org.uk')
     expect(mailgunCalls()).toHaveLength(1)
     for (const marker of PII_MARKERS) expect(logs2).not.toContain(marker)
+  })
+
+  it('rejects contradictory Turnstile success with non-empty error-codes without calling Mailgun', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ success: true, 'error-codes': ['timeout-or-duplicate'] }), { status: 200 }),
+        )
+      }
+      throw new Error('Mailgun must not be called')
+    })
+    const res = await POST(jsonRequest(validPayload), { params: {} })
+    expect(res.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 
   it('returns 400 for malformed JSON or missing fields', async () => {

@@ -11,6 +11,7 @@ import {
   NEWSLETTER_ACCEPTED_MESSAGE,
   NEWSLETTER_FAILURE_MESSAGE,
   NEWSLETTER_UNCERTAIN_MESSAGE,
+  NEWSLETTER_VERIFICATION_FAILURE_MESSAGE,
   NewsletterApiResponse,
   NewsletterAudienceKey,
 } from '@/lib/newsletterOutcome'
@@ -143,6 +144,8 @@ export async function POST(request: NextRequest) {
             outcome: 'misconfigured',
             acceptedAudiences: [],
             failedAudiences: [],
+            uncertain: false,
+            phase: 'config',
             error: 'Server misconfigured',
           },
           500,
@@ -154,8 +157,9 @@ export async function POST(request: NextRequest) {
             outcome: 'unavailable',
             acceptedAudiences: [],
             failedAudiences: [],
-            uncertain: true,
-            error: 'Security verification is temporarily unavailable. Please try again.',
+            uncertain: false,
+            phase: 'verification',
+            error: NEWSLETTER_VERIFICATION_FAILURE_MESSAGE,
           },
           503,
         )
@@ -165,7 +169,9 @@ export async function POST(request: NextRequest) {
           outcome: 'rejected',
           acceptedAudiences: [],
           failedAudiences: [],
-          error: 'Security verification failed. Please try again.',
+          uncertain: false,
+          phase: 'verification',
+          error: NEWSLETTER_VERIFICATION_FAILURE_MESSAGE,
         },
         400,
       )
@@ -184,6 +190,8 @@ export async function POST(request: NextRequest) {
           outcome: 'misconfigured',
           acceptedAudiences: [],
           failedAudiences: [],
+          uncertain: false,
+          phase: 'config',
           error: NEWSLETTER_FAILURE_MESSAGE,
         },
         503,
@@ -231,6 +239,7 @@ export async function POST(request: NextRequest) {
 
     const acceptedAudiences: NewsletterAudienceKey[] = []
     const failedAudiences: NewsletterAudienceKey[] = []
+    const uncertainAudiences: NewsletterAudienceKey[] = []
     let hasTimeout = false
     let hasUnavailable = false
 
@@ -239,8 +248,13 @@ export async function POST(request: NextRequest) {
         acceptedAudiences.push(entry.key)
       } else {
         failedAudiences.push(entry.key)
-        if (entry.result.outcome === 'timeout') hasTimeout = true
-        if (entry.result.outcome === 'unavailable') hasUnavailable = true
+        if (entry.result.outcome === 'timeout') {
+          hasTimeout = true
+          uncertainAudiences.push(entry.key)
+        } else if (entry.result.outcome === 'unavailable') {
+          hasUnavailable = true
+          uncertainAudiences.push(entry.key)
+        }
       }
     }
 
@@ -250,13 +264,16 @@ export async function POST(request: NextRequest) {
           outcome: 'accepted',
           acceptedAudiences,
           failedAudiences: [],
+          uncertainAudiences: [],
+          uncertain: false,
+          phase: 'provider',
           message: NEWSLETTER_ACCEPTED_MESSAGE,
         },
         200,
       )
     }
 
-    const uncertain = hasTimeout || hasUnavailable
+    const uncertain = uncertainAudiences.length > 0
 
     if (acceptedAudiences.length > 0) {
       return respond(
@@ -264,8 +281,10 @@ export async function POST(request: NextRequest) {
           outcome: 'partial',
           acceptedAudiences,
           failedAudiences,
+          uncertainAudiences,
           uncertain,
-          message: formatPartialNewsletterMessage(failedAudiences),
+          phase: 'provider',
+          message: formatPartialNewsletterMessage(failedAudiences, uncertain),
         },
         207,
       )
@@ -278,7 +297,9 @@ export async function POST(request: NextRequest) {
         outcome: overallOutcome,
         acceptedAudiences: [],
         failedAudiences,
+        uncertainAudiences,
         uncertain,
+        phase: 'provider',
         error: uncertain ? NEWSLETTER_UNCERTAIN_MESSAGE : NEWSLETTER_FAILURE_MESSAGE,
       },
       status,

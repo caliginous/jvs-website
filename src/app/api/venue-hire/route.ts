@@ -123,7 +123,7 @@ Please respond within 2 working days.
       {
         from: name,
         fromEmail: email,
-        to: process.env.VENUE_HIRE_EMAIL || 'info@jvs.org.uk',
+        to: process.env.VENUE_HIRE_EMAIL ? process.env.VENUE_HIRE_EMAIL.trim() : 'info@jvs.org.uk',
         subject: 'New Venue Hire Quote Request',
         text: emailContent,
       },

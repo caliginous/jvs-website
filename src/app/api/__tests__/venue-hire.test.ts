@@ -10,15 +10,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -154,6 +157,44 @@ describe('Venue Hire API Route', () => {
     expect(res.status).toBe(503)
     expect((await res.json()).outcome).toBe('timeout')
     expect(mailgunCalls()).toHaveLength(1)
+  })
+
+  it('returns 503 for invalid VENUE_HIRE_EMAIL and 400 for invalid visitor email without calling Mailgun', async () => {
+    const badVisitor = await POST(jsonRequest({ ...validPayload, email: 'not-an-email' }), routeContext)
+    expect(badVisitor.status).toBe(400)
+    expect((await badVisitor.json()).outcome).toBe('invalid_input')
+    expect(mailgunCalls()).toHaveLength(0)
+
+    const origVhTo = process.env.VENUE_HIRE_EMAIL
+    process.env.VENUE_HIRE_EMAIL = 'invalid-venue-dest'
+    try {
+      const stop = captureLogs()
+      const badDest = await POST(jsonRequest(validPayload), routeContext)
+      const logs = stop()
+      expect(badDest.status).toBe(503)
+      const data = await badDest.json()
+      expect(data.outcome).toBe('misconfigured')
+      expect(JSON.stringify(data)).not.toContain('invalid-venue-dest')
+      expect(logs).not.toContain('invalid-venue-dest')
+      expect(mailgunCalls()).toHaveLength(0)
+    } finally {
+      if (origVhTo === undefined) delete process.env.VENUE_HIRE_EMAIL
+      else process.env.VENUE_HIRE_EMAIL = origVhTo
+    }
+  })
+
+  it('rejects contradictory Turnstile success with non-empty error-codes without calling Mailgun', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ success: true, 'error-codes': ['timeout-or-duplicate'] }), { status: 200 }),
+        )
+      }
+      throw new Error('Mailgun must not be called')
+    })
+    const res = await POST(jsonRequest(validPayload), routeContext)
+    expect(res.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 
   it('returns 400 for malformed JSON bodies', async () => {

@@ -10,15 +10,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -222,6 +225,39 @@ describe('Contact API Route', () => {
     fetchMock.mockImplementation(() => Promise.reject(new Error('cf down')))
     const unavailRes = await POST(jsonRequest(validPayload))
     expect(unavailRes.status).toBe(503)
+    expect(mailgunCalls()).toHaveLength(0)
+  })
+
+  it('returns 503 and redirects native form to delivery-failed when CONTACT_EMAIL is invalid, vs 400 for invalid visitor email', async () => {
+    const badVisitor = await POST(jsonRequest({ ...validPayload, email: 'not-an-email' }))
+    expect(badVisitor.status).toBe(400)
+    expect((await badVisitor.json()).outcome).toBe('invalid_input')
+    expect(mailgunCalls()).toHaveLength(0)
+
+    process.env.CONTACT_EMAIL = 'bad-configured-contact'
+    const stop = captureLogs()
+    const badDest = await POST(jsonRequest(validPayload))
+    const logs = stop()
+    expect(badDest.status).toBe(503)
+    const badDestData = await badDest.json()
+    expect(badDestData.outcome).toBe('misconfigured')
+    expect(JSON.stringify(badDestData)).not.toContain('bad-configured-contact')
+    expect(logs).not.toContain('bad-configured-contact')
+    expect(mailgunCalls()).toHaveLength(0)
+
+    const badDestForm = await POST(formRequest(validPayload))
+    expect(badDestForm.status).toBe(303)
+    expect(badDestForm.headers.get('location')).toBe('https://www.jvs.org.uk/contact?error=delivery-failed')
+    expect(mailgunCalls()).toHaveLength(0)
+  })
+
+  it('rejects contradictory Turnstile success with non-empty error-codes without calling Mailgun', async () => {
+    mockProviders(
+      () => new Response(JSON.stringify({ id: 'x' }), { status: 200 }),
+      { success: true, 'error-codes': ['timeout-or-duplicate'] },
+    )
+    const res = await POST(jsonRequest(validPayload))
+    expect(res.status).toBe(400)
     expect(mailgunCalls()).toHaveLength(0)
   })
 
