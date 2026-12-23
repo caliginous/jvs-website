@@ -35,12 +35,65 @@ const EXCLUDED_COPY_ENTRIES = new Set([
   '.next',
   'node_modules',
   '.vercel',
+  '.wrangler',
+  '.cursor',
+  '.vscode',
+  '.idea',
+  '.aws',
+  '.gcloud',
+  '.ssh',
+  '.gnupg',
+  '.npmrc',
+  '.netrc',
+  '.git-credentials',
+  '.envrc',
+  'credentials.json',
+  'service-account.json',
+  'auth.json',
+  'db_backup',
   'coverage',
   '.nyc_output',
   'test-results',
   'playwright-report',
   'next-env.d.ts',
 ])
+
+const EXCLUDED_CREDENTIAL_EXTENSIONS = ['.pem', '.key', '.p12', '.pfx']
+
+export function shouldExcludeSourceEntry(entryName) {
+  const lower = String(entryName || '').toLowerCase()
+  if (EXCLUDED_COPY_ENTRIES.has(lower)) return true
+  if (lower === '.env' || lower.startsWith('.env.')) return true
+  if (EXCLUDED_CREDENTIAL_EXTENSIONS.some((ext) => lower.endsWith(ext))) return true
+  return false
+}
+
+class SafeVerifierError extends Error {
+  constructor(stage, safeDetail) {
+    super(safeDetail)
+    this.name = 'SafeVerifierError'
+    this.stage = stage
+    this.safeDetail = safeDetail
+  }
+}
+
+export function formatSafeFailure(buildId, stage, err) {
+  if (err instanceof SafeVerifierError) {
+    return `${buildId} [stage=${err.stage}]: ${err.safeDetail}`
+  }
+  if (err && typeof err === 'object') {
+    if (typeof err.status === 'number') {
+      return `${buildId} [stage=${stage}]: subprocess failed (exitCode=${err.status})`
+    }
+    if (typeof err.signal === 'string' && err.signal) {
+      return `${buildId} [stage=${stage}]: subprocess terminated (signal=${err.signal})`
+    }
+    if (typeof err.code === 'string' && /^[A-Z0-9_]+$/.test(err.code)) {
+      return `${buildId} [stage=${stage}]: failed (code=${err.code})`
+    }
+  }
+  return `${buildId} [stage=${stage}]: verification failed (error details redacted)`
+}
 
 const RUNTIME_ENV_KEYS = [
   'VERCEL',
@@ -153,10 +206,10 @@ function parseArgs(argv) {
   return { sourceDir, skipBuildChecks }
 }
 
-function copySourceTree(srcDir, dstDir) {
+export function copySourceTree(srcDir, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true })
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (EXCLUDED_COPY_ENTRIES.has(entry.name)) continue
+    if (shouldExcludeSourceEntry(entry.name)) continue
     const from = path.join(srcDir, entry.name)
     const to = path.join(dstDir, entry.name)
     if (entry.isDirectory()) {
@@ -252,7 +305,7 @@ async function runCompiledRouteCases(buildDir, spec) {
     'route.js',
   )
   if (!fs.existsSync(routePath)) {
-    throw new Error(`${spec.id}: missing compiled route artefact (${path.relative(buildDir, routePath)})`)
+    throw new SafeVerifierError('load_route', 'missing compiled route artefact')
   }
 
   const require = createRequire(import.meta.url)
@@ -260,7 +313,7 @@ async function runCompiledRouteCases(buildDir, spec) {
   const routeMod = require(routePath)
   const handler = routeMod?.routeModule?.userland?.POST
   if (typeof handler !== 'function') {
-    throw new Error(`${spec.id}: compiled route module did not export POST handler`)
+    throw new SafeVerifierError('load_route', 'compiled route module did not export POST handler')
   }
 
   const savedEnv = {}
@@ -335,16 +388,28 @@ async function runBuildAndVerify(sourceDir, tempRoot, spec, skipBuildChecks) {
   if (skipBuildChecks) buildEnv.SKIP_BUILD_CHECKS = '1'
 
   console.log(`\n=== Building ${spec.id} ===`)
-  execFileSync(path.join(buildDir, 'node_modules', '.bin', 'next'), ['build'], {
-    cwd: buildDir,
-    env: buildEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  try {
+    execFileSync(path.join(buildDir, 'node_modules', '.bin', 'next'), ['build'], {
+      cwd: buildDir,
+      env: buildEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (err) {
+    throw new Error(formatSafeFailure(spec.id, 'build', err))
+  }
 
   const failures = []
-  if (spec.checkPreviewArtifacts) failures.push(...checkPreviewArtifacts(buildDir))
-  if (spec.checkProdGtm) failures.push(...checkProdGtm(buildDir))
-  failures.push(...(await runCompiledRouteCases(buildDir, spec)))
+  try {
+    if (spec.checkPreviewArtifacts) failures.push(...checkPreviewArtifacts(buildDir))
+    if (spec.checkProdGtm) failures.push(...checkProdGtm(buildDir))
+  } catch (err) {
+    failures.push(formatSafeFailure(spec.id, 'artifact_check', err))
+  }
+  try {
+    failures.push(...(await runCompiledRouteCases(buildDir, spec)))
+  } catch (err) {
+    failures.push(formatSafeFailure(spec.id, 'execute_route', err))
+  }
   return failures
 }
 
@@ -353,13 +418,13 @@ async function main() {
   try {
     args = parseArgs(process.argv.slice(2))
   } catch (err) {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`)
+    console.error(`FAIL: ${formatSafeFailure('cli', 'parse_args', err)}`)
     process.exit(1)
   }
 
   const nodeModulesPath = path.join(args.sourceDir, 'node_modules')
   if (!fs.existsSync(nodeModulesPath)) {
-    console.error(`FAIL: node_modules not found at ${nodeModulesPath}`)
+    console.error('FAIL: cli [stage=preflight]: node_modules directory not found in source directory')
     process.exit(1)
   }
 
@@ -372,7 +437,11 @@ async function main() {
         const failures = await runBuildAndVerify(args.sourceDir, tempRoot, spec, args.skipBuildChecks)
         allFailures.push(...failures)
       } catch (err) {
-        allFailures.push(`${spec.id}: ${err instanceof Error ? err.message : String(err)}`)
+        allFailures.push(
+          err instanceof Error && /^[a-z0-9-]+ \[stage=[a-z_]+\]: /.test(err.message)
+            ? err.message
+            : formatSafeFailure(spec.id, 'build_verify', err),
+        )
       }
     }
   } finally {
@@ -392,7 +461,7 @@ async function main() {
 const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isCliEntry) {
   main().catch((err) => {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`)
+    console.error(`FAIL: ${formatSafeFailure('verifier', 'main', err)}`)
     process.exit(1)
   })
 }
