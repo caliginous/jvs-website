@@ -24,7 +24,13 @@ export async function POST(request: NextRequest) {
 
   try {
     const token = bearerToken(request)
-    if (token) await verifySanityEditor(token)
+    if (!token) {
+      return NextResponse.json(
+        { message: 'Sign in to Sanity to import recipes' },
+        { status: 401, headers },
+      )
+    }
+    await verifySanityEditor(token)
 
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -34,18 +40,12 @@ export async function POST(request: NextRequest) {
     const record = body as { url?: unknown; rawText?: unknown; imageId?: unknown }
     const rawText = typeof record.rawText === 'string' ? record.rawText : undefined
     const requestedUrl = typeof record.url === 'string' ? record.url : undefined
-    if (!token && requestedUrl?.trim() && !rawText?.trim()) {
-      return NextResponse.json(
-        { message: 'Sign in to Sanity to import a recipe URL' },
-        { status: 401, headers },
-      )
-    }
 
     const draft = await importRecipe({
-      url: token ? requestedUrl : undefined,
+      url: requestedUrl,
       rawText,
       imageId: typeof record.imageId === 'string' ? record.imageId : undefined,
-      allowModel: Boolean(token),
+      allowModel: true,
     })
 
     return NextResponse.json(draft, { headers })

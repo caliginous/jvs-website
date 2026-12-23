@@ -547,27 +547,148 @@ describe('htmlToRecipeText', () => {
 
 describe('verifySanityEditor', () => {
   const env = { SANITY_PROJECT_ID: 'lyq4b3pa', SANITY_DATASET: 'production' }
+  const originalServerToken = process.env.SANITY_API_TOKEN
 
-  it('accepts a token that can read the recipe dataset', async () => {
-    const fetchImpl = jest
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'user-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ result: 3 }), { status: 200 }))
-
-    await expect(verifySanityEditor('a-valid-studio-session-token', fetchImpl, env)).resolves.toBeUndefined()
-    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.sanity.io/v2021-06-07/users/me')
-    expect(fetchImpl.mock.calls[1][0]).toContain('lyq4b3pa.api.sanity.io')
-    expect(fetchImpl.mock.calls[1][0]).toContain('/data/query/production')
+  afterEach(() => {
+    if (originalServerToken === undefined) delete process.env.SANITY_API_TOKEN
+    else process.env.SANITY_API_TOKEN = originalServerToken
   })
 
-  it('rejects a token the project does not accept', async () => {
+  it('accepts an authenticated user with dataset-wide create ACL using only the caller token', async () => {
+    process.env.SANITY_API_TOKEN = 'privileged-server-token-must-not-be-used'
     const fetchImpl = jest
       .fn()
-      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
-      .mockResolvedValueOnce(new Response('forbidden', { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            { filter: '_id in path("**")', permissions: ['read', 'update', 'create', 'history'] },
+          ]),
+          { status: 200 },
+        ),
+      )
 
-    await expect(verifySanityEditor('a-valid-studio-session-token', fetchImpl, env)).rejects.toThrow(
-      /cannot access/i,
+    await expect(
+      verifySanityEditor('caller-studio-session-token', fetchImpl, env),
+    ).resolves.toBeUndefined()
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.sanity.io/v2021-06-07/users/me')
+    expect(fetchImpl.mock.calls[1][0]).toBe(
+      'https://api.sanity.io/v2021-10-04/projects/lyq4b3pa/datasets/production/acl',
     )
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe(
+      'Bearer caller-studio-session-token',
+    )
+    expect(fetchImpl.mock.calls[1][1].headers.Authorization).toBe(
+      'Bearer caller-studio-session-token',
+    )
+  })
+
+  it('accepts drafts-only contributor and recipe-scoped create ACLs', async () => {
+    for (const filter of [
+      '_id in path("drafts.**")',
+      '_type == "recipe"',
+      '_type == "recipe" && _id in path("drafts.**")',
+      "_type == 'recipe' && _id in path('drafts.**')",
+    ]) {
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify([{ filter, permissions: ['read', 'create'] }]), {
+            status: 200,
+          }),
+        )
+      await expect(
+        verifySanityEditor('caller-studio-session-token', fetchImpl, env),
+      ).resolves.toBeUndefined()
+    }
+  })
+
+  it('rejects authenticated read-only viewers and users lacking recipe-draft create capability', async () => {
+    const deniedAcls = [
+      [{ filter: '_id in path("**")', permissions: ['read', 'history'] }],
+      [{ filter: '_id in path("**")', permissions: ['read', 'update'] }],
+      [{ filter: '_type == "article"', permissions: ['read', 'update', 'create'] }],
+      [{ filter: '_type != "recipe"', permissions: ['create'] }],
+      [],
+    ]
+    for (const acl of deniedAcls) {
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-viewer-1' }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(acl), { status: 200 }))
+
+      await expect(
+        verifySanityEditor('caller-viewer-session-token', fetchImpl, env),
+      ).rejects.toMatchObject({ status: 403 })
+    }
+  })
+
+  it('rejects invalid or missing tokens before making network calls', async () => {
+    const fetchImpl = jest.fn()
+    await expect(verifySanityEditor('', fetchImpl, env)).rejects.toMatchObject({ status: 401 })
+    await expect(verifySanityEditor('short', fetchImpl, env)).rejects.toMatchObject({ status: 401 })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('rejects when /users/me rejects the session without leaking the token', async () => {
+    const secret = 'super-secret-studio-token-123456'
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+
+    await expect(verifySanityEditor(secret, fetchImpl, env)).rejects.toMatchObject({ status: 401 })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    try {
+      await verifySanityEditor(secret, jest.fn().mockResolvedValueOnce(new Response('', { status: 401 })), env)
+    } catch (error) {
+      expect((error as Error).message).not.toContain(secret)
+    }
+  })
+
+  it('fails closed when identity or ACL verification fails or returns malformed data', async () => {
+    const missingId = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', missingId, env),
+    ).rejects.toMatchObject({ status: 502 })
+
+    const meDown = jest.fn().mockRejectedValueOnce(new Error('network down'))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', meDown, env),
+    ).rejects.toMatchObject({ status: 502 })
+
+    const aclDown = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+      .mockRejectedValueOnce(new Error('network down'))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', aclDown, env),
+    ).rejects.toMatchObject({ status: 502 })
+
+    const malformedAcl = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ not: 'an array' }), { status: 200 }))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', malformedAcl, env),
+    ).rejects.toMatchObject({ status: 502 })
+
+    const aclUnauthorized = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', aclUnauthorized, env),
+    ).rejects.toMatchObject({ status: 401 })
+
+    const aclForbidden = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'g-user-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('forbidden', { status: 403 }))
+    await expect(
+      verifySanityEditor('caller-studio-session-token', aclForbidden, env),
+    ).rejects.toMatchObject({ status: 403 })
   })
 })

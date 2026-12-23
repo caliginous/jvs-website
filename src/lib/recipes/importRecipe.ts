@@ -400,6 +400,44 @@ export async function loadRecipeText(
   throw new RecipeImportError('Recipe page redirected too many times', 400)
 }
 
+type SanityAclEntry = {
+  filter?: unknown
+  permissions?: unknown
+}
+
+function normalizeAclFilter(filter: string): string {
+  return filter.replace(/\s+/g, ' ').replace(/'/g, '"').trim()
+}
+
+function filterCoversRecipeDrafts(rawFilter: string): boolean {
+  const f = normalizeAclFilter(rawFilter)
+  if (f === '_id in path("**")') return true
+  if (f === '_id in path("drafts.**")') return true
+  if (f === '_type == "recipe"' || f === '"recipe" == _type') return true
+  if (
+    f === '_type == "recipe" && _id in path("drafts.**")' ||
+    f === '_id in path("drafts.**") && _type == "recipe"' ||
+    f === '(_type == "recipe") && (_id in path("drafts.**"))' ||
+    f === '_type == "recipe" && _id in path("**")'
+  ) {
+    return true
+  }
+  return false
+}
+
+function aclGrantsRecipeDraftCreate(payload: unknown): boolean {
+  if (!Array.isArray(payload)) {
+    throw new RecipeImportError('Could not verify project permissions', 502)
+  }
+  return payload.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    const record = entry as SanityAclEntry
+    if (typeof record.filter !== 'string' || !Array.isArray(record.permissions)) return false
+    if (!filterCoversRecipeDrafts(record.filter)) return false
+    return record.permissions.some((permission) => permission === 'create')
+  })
+}
+
 export async function verifySanityEditor(
   token: string,
   fetchImpl: typeof fetch = fetch,
@@ -418,23 +456,52 @@ export async function verifySanityEditor(
     throw new RecipeImportError('Sanity project is not configured', 500)
   }
 
-  const me = await fetchImpl('https://api.sanity.io/v2021-06-07/users/me', {
-    headers: { Authorization: `Bearer ${token}` },
-  })
+  let me: Response
+  try {
+    me = await fetchImpl('https://api.sanity.io/v2021-06-07/users/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  } catch {
+    throw new RecipeImportError('Could not verify the Sanity session', 502)
+  }
   if (me.status === 401 || me.status === 403) {
     throw new RecipeImportError('Sanity session was rejected', 401)
   }
   if (!me.ok) throw new RecipeImportError('Could not verify the Sanity session', 502)
 
-  const query = encodeURIComponent('count(*[_type == "recipe"])')
-  const access = await fetchImpl(
-    `https://${projectId}.api.sanity.io/v2024-01-01/data/query/${dataset}?query=${query}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-  )
-  if (access.status === 401 || access.status === 403) {
-    throw new RecipeImportError('This Sanity session cannot access the recipe project', 403)
+  const meBody = await me.json().catch(() => null)
+  if (
+    !meBody ||
+    typeof meBody !== 'object' ||
+    typeof (meBody as { id?: unknown }).id !== 'string' ||
+    !(meBody as { id: string }).id.trim()
+  ) {
+    throw new RecipeImportError('Could not verify the Sanity session', 502)
   }
-  if (!access.ok) throw new RecipeImportError('Could not verify project access', 502)
+
+  let acl: Response
+  try {
+    acl = await fetchImpl(
+      `https://api.sanity.io/v2021-10-04/projects/${projectId}/datasets/${dataset}/acl`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+  } catch {
+    throw new RecipeImportError('Could not verify project permissions', 502)
+  }
+  if (acl.status === 401) {
+    throw new RecipeImportError('Sanity session was rejected', 401)
+  }
+  if (acl.status === 403) {
+    throw new RecipeImportError('This Sanity account does not have permission to import recipes', 403)
+  }
+  if (!acl.ok) {
+    throw new RecipeImportError('Could not verify project permissions', 502)
+  }
+
+  const aclBody = await acl.json().catch(() => null)
+  if (!aclGrantsRecipeDraftCreate(aclBody)) {
+    throw new RecipeImportError('This Sanity account does not have permission to import recipes', 403)
+  }
 }
 
 export function parseStructuredRecipe(text: string): RawExtractedRecipe | null {
