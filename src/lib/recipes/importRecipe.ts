@@ -5,6 +5,26 @@ const MAX_PASTED_CHARS = 20_000
 const MAX_PAGE_CHARS = 500_000
 const MAX_REDIRECTS = 3
 
+export const IMPORTER_LIMITS = {
+  titleMaxLength: 200,
+  ingredientsMin: 1,
+  ingredientsMax: 80,
+  ingredientMaxLength: 500,
+  instructionsMin: 1,
+  instructionsMax: 80,
+  instructionMaxLength: 1000,
+  componentTitleMaxLength: 200,
+  componentIngredientsMin: 1,
+  componentIngredientsMax: 40,
+  componentIngredientMaxLength: 500,
+  componentInstructionsMin: 0,
+  componentInstructionsMax: 40,
+  componentInstructionMaxLength: 1000,
+  categoriesMax: 20,
+  tagsMax: 20,
+  taxonomyMaxLength: 80,
+} as const
+
 export class RecipeImportError extends Error {
   status: number
 
@@ -232,22 +252,38 @@ export function parseModelRecipe(content: string | null | undefined): RawExtract
 }
 
 export function toSanityRecipeDraft(input: RawExtractedRecipe, imageId?: string): SanityRecipeDraft {
-  const title = typeof input.title === 'string' ? input.title.trim().slice(0, 200) : ''
-  if (!title) throw new RecipeImportError('Recipe title is missing', 400)
+  const rawTitle = typeof input.title === 'string' ? input.title.trim() : ''
+  if (!rawTitle) throw new RecipeImportError('Recipe title is missing', 400)
+  if (rawTitle.length > IMPORTER_LIMITS.titleMaxLength) {
+    throw new RecipeImportError(
+      `Recipe title must be ${IMPORTER_LIMITS.titleMaxLength} characters or fewer`,
+      400,
+    )
+  }
 
-  const ingredients = cleanStrings(input.ingredients, 80, 500)
-  if (ingredients.length === 0) {
-    throw new RecipeImportError('Add at least one ingredient', 400)
-  }
-  const split = splitAccompaniments(cleanStrings(input.instructions, 80, 1000))
-  if (split.instructions.length === 0) {
-    throw new RecipeImportError('Add at least one instruction', 400)
-  }
+  const ingredients = normalizeRequiredLines(input.ingredients, {
+    label: 'ingredient',
+    pluralLabel: 'ingredients',
+    min: IMPORTER_LIMITS.ingredientsMin,
+    max: IMPORTER_LIMITS.ingredientsMax,
+    maxLength: IMPORTER_LIMITS.ingredientMaxLength,
+  })
+
+  const rawInstructionLines = normalizeRawTextLines(input.instructions)
+  const split = splitAccompaniments(rawInstructionLines)
+  const instructions = validateLineList(split.instructions, {
+    label: 'instruction',
+    pluralLabel: 'instructions',
+    min: IMPORTER_LIMITS.instructionsMin,
+    max: IMPORTER_LIMITS.instructionsMax,
+    maxLength: IMPORTER_LIMITS.instructionMaxLength,
+    emptyMessage: 'Add at least one instruction',
+  })
 
   const draft: SanityRecipeDraft = {
-    title,
+    title: rawTitle,
     ingredients,
-    instructions: split.instructions,
+    instructions,
   }
 
   const components = mergeComponents(normalizeComponents(input.components), split.components)
@@ -265,10 +301,22 @@ export function toSanityRecipeDraft(input: RawExtractedRecipe, imageId?: string)
   const level = difficultyLevel(input.difficulty)
   if (level) draft.difficulty = level
 
-  const categories = dedupe(cleanStrings(input.categories, 20, 80))
+  const categories = validateLineList(dedupe(normalizeRawTextLines(input.categories)), {
+    label: 'category',
+    pluralLabel: 'categories',
+    min: 0,
+    max: IMPORTER_LIMITS.categoriesMax,
+    maxLength: IMPORTER_LIMITS.taxonomyMaxLength,
+  })
   if (categories.length > 0) draft.categories = categories
 
-  const tags = dedupe(cleanStrings(input.tags, 20, 80))
+  const tags = validateLineList(dedupe(normalizeRawTextLines(input.tags)), {
+    label: 'tag',
+    pluralLabel: 'tags',
+    min: 0,
+    max: IMPORTER_LIMITS.tagsMax,
+    maxLength: IMPORTER_LIMITS.taxonomyMaxLength,
+  })
   if (tags.length > 0) draft.tags = tags
 
   const intro = [...cleanStrings(input.intro, 8, 1000), ...split.signOffs]
@@ -640,12 +688,47 @@ function normalizeComponents(value: unknown): Array<{ title: string; ingredients
     if (!item || typeof item !== 'object') continue
     const record = item as { title?: unknown; ingredients?: unknown; instructions?: unknown }
     const title = typeof record.title === 'string' ? record.title.trim() : ''
-    const ingredients = cleanStrings(record.ingredients, 40, 500)
-    const instructions = cleanStrings(record.instructions, 40, 1000)
-    if (!title || ingredients.length === 0) continue
-    components.push({ title, ingredients, instructions })
+    if (!title) continue
+    if (title.length > IMPORTER_LIMITS.componentTitleMaxLength) {
+      throw new RecipeImportError(
+        `Accompaniment title must be ${IMPORTER_LIMITS.componentTitleMaxLength} characters or fewer`,
+        400,
+      )
+    }
+    const ingredients = normalizeRawTextLines(record.ingredients)
+    if (ingredients.length === 0) continue
+    const instructions = normalizeRawTextLines(record.instructions)
+    components.push({
+      title,
+      ingredients: validateComponentIngredients(ingredients, title),
+      instructions: validateComponentInstructions(instructions, title),
+    })
   }
   return components
+}
+
+function validateComponentIngredients(items: string[], title: string): string[] {
+  return validateLineList(items, {
+    label: `ingredient in accompaniment "${safeLabel(title)}"`,
+    pluralLabel: `ingredients in accompaniment "${safeLabel(title)}"`,
+    min: IMPORTER_LIMITS.componentIngredientsMin,
+    max: IMPORTER_LIMITS.componentIngredientsMax,
+    maxLength: IMPORTER_LIMITS.componentIngredientMaxLength,
+  })
+}
+
+function validateComponentInstructions(items: string[], title: string): string[] {
+  return validateLineList(items, {
+    label: `instruction in accompaniment "${safeLabel(title)}"`,
+    pluralLabel: `instructions in accompaniment "${safeLabel(title)}"`,
+    min: IMPORTER_LIMITS.componentInstructionsMin,
+    max: IMPORTER_LIMITS.componentInstructionsMax,
+    maxLength: IMPORTER_LIMITS.componentInstructionMaxLength,
+  })
+}
+
+function safeLabel(value: string): string {
+  return value.replace(/\s+/g, ' ').trim().slice(0, 60)
 }
 
 function mergeComponents(
@@ -655,15 +738,31 @@ function mergeComponents(
   const seen = new Set<string>()
   const merged: RecipeComponent[] = []
   for (const component of [...extra, ...preferred]) {
-    const key = component.title.toLowerCase()
+    const title = component.title.trim()
+    if (!title) continue
+    if (title.length > IMPORTER_LIMITS.componentTitleMaxLength) {
+      throw new RecipeImportError(
+        `Accompaniment title must be ${IMPORTER_LIMITS.componentTitleMaxLength} characters or fewer`,
+        400,
+      )
+    }
+    const key = title.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
+    const ingredients = validateComponentIngredients(
+      normalizeRawTextLines(component.ingredients),
+      title,
+    )
+    const instructions = validateComponentInstructions(
+      normalizeRawTextLines(component.instructions),
+      title,
+    )
     merged.push({
       _type: 'recipeComponent',
       _key: randomKey(),
-      title: component.title,
-      ingredients: component.ingredients,
-      instructions: component.instructions,
+      title,
+      ingredients,
+      instructions,
     })
   }
   return merged
@@ -689,6 +788,62 @@ async function assertPublicDns(hostname: string): Promise<void> {
 
 function isIpAddress(host: string): boolean {
   return host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+}
+
+function normalizeRawTextLines(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const cleaned: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const text = item.replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    cleaned.push(text)
+  }
+  return cleaned
+}
+
+function normalizeRequiredLines(
+  value: unknown,
+  options: { label: string; pluralLabel: string; min: number; max: number; maxLength: number },
+): string[] {
+  return validateLineList(normalizeRawTextLines(value), {
+    ...options,
+    emptyMessage: `Add at least one ${options.label}`,
+  })
+}
+
+function validateLineList(
+  items: string[],
+  options: {
+    label: string
+    pluralLabel: string
+    min: number
+    max: number
+    maxLength: number
+    emptyMessage?: string
+  },
+): string[] {
+  if (items.length < options.min) {
+    throw new RecipeImportError(
+      options.emptyMessage || `Add at least ${options.min} ${options.label}`,
+      400,
+    )
+  }
+  if (items.length > options.max) {
+    throw new RecipeImportError(
+      `Too many ${options.pluralLabel}: maximum is ${options.max}, found ${items.length}. Split or shorten the recipe before importing.`,
+      400,
+    )
+  }
+  for (const item of items) {
+    if (item.length > options.maxLength) {
+      throw new RecipeImportError(
+        `Each ${options.label} must be ${options.maxLength} characters or fewer (found ${item.length}).`,
+        400,
+      )
+    }
+  }
+  return items
 }
 
 function cleanStrings(value: unknown, maxItems: number, maxLength: number): string[] {

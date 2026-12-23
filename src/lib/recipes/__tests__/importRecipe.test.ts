@@ -157,6 +157,218 @@ describe('recipe import parsing', () => {
       /title/i,
     )
   })
+
+  describe('P005-03 Studio validator boundary contract', () => {
+    const makeList = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => `${prefix} ${i + 1}`)
+    const makeIngredientLines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `${i + 1} g ingredient ${i + 1}`)
+
+    it('accepts a 200-char accompaniment title and rejects a 201-char accompaniment title', () => {
+      const ok = toSanityRecipeDraft({
+        ...latkesExtraction,
+        components: [
+          {
+            title: 'A'.repeat(200),
+            ingredients: ['1 tsp salt'],
+            instructions: [],
+          },
+        ],
+      })
+      expect(ok.components?.[0].title).toHaveLength(200)
+      expect(ok.components?.[0].instructions).toEqual([])
+
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [
+            {
+              title: 'A'.repeat(201),
+              ingredients: ['1 tsp salt'],
+              instructions: [],
+            },
+          ],
+        }),
+      ).toThrow(/200 characters/i)
+    })
+
+    it('accepts 40 and rejects 41 accompaniment ingredients from direct model output', () => {
+      const ok = toSanityRecipeDraft({
+        ...latkesExtraction,
+        components: [
+          {
+            title: 'Herb sauce',
+            ingredients: makeIngredientLines(40),
+            instructions: [],
+          },
+        ],
+      })
+      expect(ok.components?.[0].ingredients).toHaveLength(40)
+
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [
+            {
+              title: 'Herb sauce',
+              ingredients: makeIngredientLines(41),
+              instructions: [],
+            },
+          ],
+        }),
+      ).toThrow(/maximum is 40/i)
+    })
+
+    it('accepts 40 and rejects 41 accompaniment ingredients extracted from structured instructions', () => {
+      const okPaste = [
+        'Latkes',
+        'Ingredients',
+        '2 kg potatoes',
+        'Method',
+        'Fry the latkes until crisp.',
+        'Herb sauce',
+        ...makeIngredientLines(40),
+        'Stir well.',
+      ].join('\n')
+      const okParsed = parseStructuredRecipe(okPaste)
+      expect(okParsed).not.toBeNull()
+      const okDraft = toSanityRecipeDraft(okParsed!)
+      expect(okDraft.components?.[0].ingredients).toHaveLength(40)
+      expect(okDraft.components?.[0].instructions).toEqual(['Stir well.'])
+
+      const badPaste = [
+        'Latkes',
+        'Ingredients',
+        '2 kg potatoes',
+        'Method',
+        'Fry the latkes until crisp.',
+        'Herb sauce',
+        ...makeIngredientLines(41),
+        'Stir well.',
+      ].join('\n')
+      const badParsed = parseStructuredRecipe(badPaste)
+      expect(badParsed).not.toBeNull()
+      expect(() => toSanityRecipeDraft(badParsed!)).toThrow(/maximum is 40/i)
+    })
+
+    it('accepts 40 and rejects 41 accompaniment instructions from direct model output', () => {
+      const ok = toSanityRecipeDraft({
+        ...latkesExtraction,
+        components: [
+          {
+            title: 'Herb sauce',
+            ingredients: ['1 tsp salt'],
+            instructions: makeList(40, 'Mix step'),
+          },
+        ],
+      })
+      expect(ok.components?.[0].instructions).toHaveLength(40)
+
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [
+            {
+              title: 'Herb sauce',
+              ingredients: ['1 tsp salt'],
+              instructions: makeList(41, 'Mix step'),
+            },
+          ],
+        }),
+      ).toThrow(/maximum is 40/i)
+    })
+
+    it('accepts 40 and rejects 41 accompaniment instructions extracted from structured instructions', () => {
+      const okPaste = [
+        'Latkes',
+        'Ingredients',
+        '2 kg potatoes',
+        'Method',
+        'Fry the latkes until crisp.',
+        'Herb sauce',
+        '1 tsp salt',
+        ...makeList(40, 'Mix step'),
+      ].join('\n')
+      const okDraft = toSanityRecipeDraft(parseStructuredRecipe(okPaste)!)
+      expect(okDraft.components?.[0].instructions).toHaveLength(40)
+
+      const badPaste = [
+        'Latkes',
+        'Ingredients',
+        '2 kg potatoes',
+        'Method',
+        'Fry the latkes until crisp.',
+        'Herb sauce',
+        '1 tsp salt',
+        ...makeList(41, 'Mix step'),
+      ].join('\n')
+      expect(() => toSanityRecipeDraft(parseStructuredRecipe(badPaste)!)).toThrow(/maximum is 40/i)
+    })
+
+    it('rejects oversized main recipe title, ingredients, and instructions instead of truncating', () => {
+      expect(() => toSanityRecipeDraft({ ...latkesExtraction, title: 'T'.repeat(201) })).toThrow(
+        /title must be 200/i,
+      )
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, ingredients: makeList(81, 'item') }),
+      ).toThrow(/maximum is 80/i)
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, instructions: makeList(81, 'step') }),
+      ).toThrow(/maximum is 80/i)
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, ingredients: ['x'.repeat(501)] }),
+      ).toThrow(/500 characters/i)
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, instructions: ['y'.repeat(1001)] }),
+      ).toThrow(/1000 characters/i)
+    })
+
+    it('rejects oversized accompaniment ingredient/instruction text instead of truncating', () => {
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [{ title: 'Dip', ingredients: ['i'.repeat(501)], instructions: [] }],
+        }),
+      ).toThrow(/500 characters/i)
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [{ title: 'Dip', ingredients: ['1 tsp salt'], instructions: ['s'.repeat(1001)] }],
+        }),
+      ).toThrow(/1000 characters/i)
+    })
+
+    it('rejects oversized categories and tags instead of truncating', () => {
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, categories: makeList(21, 'cat') }),
+      ).toThrow(/maximum is 20/i)
+      expect(() =>
+        toSanityRecipeDraft({ ...latkesExtraction, tags: ['t'.repeat(81)] }),
+      ).toThrow(/80 characters/i)
+    })
+
+    it('preserves empty accompaniment instructions alongside valid metadata and image refs', () => {
+      const draft = toSanityRecipeDraft(
+        {
+          ...latkesExtraction,
+          components: [{ title: 'Serving garnish', ingredients: ['2 tbsp chopped parsley'], instructions: [] }],
+        },
+        'image-abc123-1200x800-png',
+      )
+      expect(draft.components?.[0]).toMatchObject({
+        _type: 'recipeComponent',
+        title: 'Serving garnish',
+        ingredients: ['2 tbsp chopped parsley'],
+        instructions: [],
+      })
+      expect(draft.featuredImage?.asset._ref).toBe('image-abc123-1200x800-png')
+      expect(draft.categories).toEqual(['Chanukah', 'Latkes'])
+      expect(draft.tags).toEqual(['vegan', 'latkes'])
+      expect(draft.difficulty).toBe('easy')
+      expect(draft.preparationTime).toBe(25)
+      expect(draft.cookTime).toBe(8)
+    })
+  })
 })
 
 describe('recipe page loading', () => {
