@@ -10,6 +10,9 @@ const compat = new FlatCompat({
 });
 
 const eslintConfig = [
+  {
+    ignores: [".next/**", "node_modules/**"],
+  },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
   {
     rules: {
@@ -22,6 +25,26 @@ const eslintConfig = [
       "react/no-unescaped-entities": "warn",
       "react/display-name": "warn",
       "prefer-const": "warn",
+    },
+  },
+  {
+    // Narrow CommonJS override solely for legacy root/maintenance `.js` scripts
+    // and Jest config; TypeScript and all `src/` files remain strictly enforced.
+    files: [
+      "jest.config.js",
+      "build-and-deploy.js",
+      "check-neon-backups.js",
+      "delete-all-events.js",
+      "purge-cache.js",
+      "test-ab-deployment.js",
+      "test-cache-busting.js",
+      "test-cors-final.js",
+      "test-full-site.js",
+      "test-live-domain.js",
+      "scripts/*.js",
+    ],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
     },
   },
 ];

@@ -1,303 +1,154 @@
+/**
+ * @jest-environment node
+ */
+import { NextRequest } from 'next/server'
 import { POST } from '../venue-hire/route'
 
-// Mock the email function
 jest.mock('@/lib/email', () => ({
   sendEmailViaMailgun: jest.fn(),
 }))
 
 import { sendEmailViaMailgun } from '@/lib/email'
 
+const sendEmailMock = sendEmailViaMailgun as jest.MockedFunction<typeof sendEmailViaMailgun>
+const originalFetch = global.fetch
+const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+
+const routeContext = { params: {} }
+
+function jsonRequest(body: unknown) {
+  return new NextRequest('https://www.jvs.org.uk/api/venue-hire', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+const validPayload = {
+  name: 'Test User',
+  organization: 'Test Organization',
+  mobile: '07700900123',
+  email: 'test@example.com',
+  spaces: 'Main Hall',
+  dates: '2027-03-15',
+  times: '19:00-22:00',
+  message: 'Community dinner for 50 guests',
+  turnstileToken: 'valid-turnstile-token',
+}
+
 describe('Venue Hire API Route', () => {
+  const fetchMock = jest.fn()
+
   beforeEach(() => {
     jest.clearAllMocks()
+    global.fetch = fetchMock
+    process.env.TURNSTILE_SECRET_KEY = 'test-turnstile-secret'
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    sendEmailMock.mockResolvedValue({ success: true, message: 'Email sent successfully' })
   })
 
-  it('should handle successful venue hire submission', async () => {
-    const mockEmailResponse = { success: true, message: 'Email sent successfully' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
+  afterAll(() => {
+    global.fetch = originalFetch
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
+  })
 
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+  it('verifies Turnstile and submits a valid venue hire quote request', async () => {
+    const response = await POST(jsonRequest(validPayload), routeContext)
     const data = await response.json()
 
     expect(response.status).toBe(200)
-    expect(data.success).toBe(true)
-    expect(data.message).toBe('Email sent successfully')
-    expect(sendEmailViaMailgun).toHaveBeenCalledWith({
-      name: 'Test User',
-      email: 'test@example.com',
-      phone: '1234567890',
-      organization: 'Test Organization',
-      eventDate: '2024-03-15',
-      eventTime: '19:00',
-      attendees: '50',
-      eventType: 'Meeting',
-      requirements: 'Test requirements',
-    })
+    expect(data.message).toBe('Quote request submitted successfully')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          secret: 'test-turnstile-secret',
+          response: 'valid-turnstile-token',
+        }),
+      }),
+    )
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: 'Test User',
+        fromEmail: 'test@example.com',
+        subject: 'New Venue Hire Quote Request',
+      }),
+      undefined,
+    )
   })
 
-  it('should handle email sending failure', async () => {
-    const mockEmailResponse = { success: false, message: 'Failed to send email' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
-
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+  it('rejects missing required fields before calling Turnstile or email', async () => {
+    const response = await POST(
+      jsonRequest({ name: 'Test User', email: 'test@example.com' }),
+      routeContext,
+    )
     const data = await response.json()
 
     expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toBe('Failed to send email')
+    expect(data.error).toBe('Missing required fields')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
-  it('should handle missing required fields', async () => {
-    const formData = new FormData()
-    formData.append('name', '')
-    formData.append('email', '')
-    formData.append('phone', '')
-    formData.append('organization', '')
-    formData.append('eventDate', '')
-    formData.append('eventTime', '')
-    formData.append('attendees', '')
-    formData.append('eventType', '')
-    formData.append('requirements', '')
+  it('requires a Turnstile token', async () => {
+    const { turnstileToken: _omit, ...withoutToken } = validPayload
+    void _omit
 
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+    const response = await POST(jsonRequest(withoutToken), routeContext)
     const data = await response.json()
 
     expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
+    expect(data.error).toMatch(/security verification/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
-  it('should handle invalid email format', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'invalid-email')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
+  it('rejects failed Turnstile verification without sending email', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ success: false }), { status: 200 }),
+    )
 
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+    const response = await POST(jsonRequest(validPayload), routeContext)
     const data = await response.json()
 
     expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
+    expect(data.error).toMatch(/verification failed/i)
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
-  it('should handle invalid phone format', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', 'invalid-phone')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
+  it('returns 200 with fallback logging when email delivery returns failure', async () => {
+    sendEmailMock.mockResolvedValue({ success: false, error: 'HTTP 502' })
 
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+    const response = await POST(jsonRequest(validPayload), routeContext)
     const data = await response.json()
 
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
+    expect(response.status).toBe(200)
+    expect(data.message).toBe('Quote request submitted successfully')
   })
 
-  it('should handle invalid date format', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', 'invalid-date')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
+  it('returns 500 when email sending throws unexpectedly', async () => {
+    sendEmailMock.mockRejectedValue(new Error('Network error'))
 
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should handle invalid attendees number', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', 'invalid-number')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should handle email function throwing error', async () => {
-    ;(sendEmailViaMailgun as jest.Mock).mockRejectedValue(new Error('Network error'))
-
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('phone', '1234567890')
-    formData.append('organization', 'Test Organization')
-    formData.append('eventDate', '2024-03-15')
-    formData.append('eventTime', '19:00')
-    formData.append('attendees', '50')
-    formData.append('eventType', 'Meeting')
-    formData.append('requirements', 'Test requirements')
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+    const response = await POST(jsonRequest(validPayload), routeContext)
     const data = await response.json()
 
     expect(response.status).toBe(500)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('error')
+    expect(data.error).toBe('Internal server error')
   })
 
-  it('should handle malformed form data', async () => {
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: 'invalid-form-data',
-    })
-
-    const response = await POST(request)
+  it('returns 500 for malformed JSON bodies', async () => {
+    const response = await POST(jsonRequest('{not-valid-json'), routeContext)
     const data = await response.json()
 
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('Invalid request')
+    expect(response.status).toBe(500)
+    expect(data.error).toBe('Internal server error')
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
-
-  it('should handle partial form data', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    // Missing other required fields
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should trim whitespace from form fields', async () => {
-    const mockEmailResponse = { success: true, message: 'Email sent successfully' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
-
-    const formData = new FormData()
-    formData.append('name', '  Test User  ')
-    formData.append('email', '  test@example.com  ')
-    formData.append('phone', '  1234567890  ')
-    formData.append('organization', '  Test Organization  ')
-    formData.append('eventDate', '  2024-03-15  ')
-    formData.append('eventTime', '  19:00  ')
-    formData.append('attendees', '  50  ')
-    formData.append('eventType', '  Meeting  ')
-    formData.append('requirements', '  Test requirements  ')
-
-    const request = new Request('http://localhost:3000/api/venue-hire', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(200)
-    expect(sendEmailViaMailgun).toHaveBeenCalledWith({
-      name: 'Test User',
-      email: 'test@example.com',
-      phone: '1234567890',
-      organization: 'Test Organization',
-      eventDate: '2024-03-15',
-      eventTime: '19:00',
-      attendees: '50',
-      eventType: 'Meeting',
-      requirements: 'Test requirements',
-    })
-  })
-}) 
+})

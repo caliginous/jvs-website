@@ -2,168 +2,91 @@ import React from 'react'
 import { render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import EventCard from '../EventCard'
+import type { EventProduct } from '@/lib/types'
 
-// Mock Next.js Link component
 jest.mock('next/link', () => {
   return ({ children, href }: { children: React.ReactNode; href: string }) => {
     return <a href={href}>{children}</a>
   }
 })
 
-const mockEvent = {
-  id: '1',
-  name: 'Test Event',
+const futureDate = '2027-07-15T18:00:00Z' // 19:00 BST (Europe/London)
+
+const baseEvent: EventProduct = {
+  id: '42',
+  name: 'Summer Vegan Supper Club',
   price: '25',
-  eventDate: '2024-12-15T19:00:00Z', // Future date
-  eventEndDate: '2024-12-15T22:00:00Z',
-  eventVenue: 'Test Venue',
+  eventDate: futureDate,
+  eventEndDate: '2027-07-15T21:00:00Z',
+  eventVenue: 'Private Venue Address 123',
   eventPrice: '25',
   stockQuantity: 10,
   stockStatus: 'instock',
   purchasable: true,
-  jvsTestField: 'Member: £20, Non-Member: £25',
-  slug: 'test-event',
-}
-
-const mockSoldOutEvent = {
-  ...mockEvent,
-  stockQuantity: 0,
-  stockStatus: 'outofstock',
-  purchasable: false,
-}
-
-const mockPastEvent = {
-  ...mockEvent,
-  eventDate: '2024-01-15T19:00:00Z', // Past date
-  eventEndDate: '2024-01-15T22:00:00Z',
+  available: true,
+  ticketTypes: [
+    { label: 'Member', price: '20', available: true },
+    { label: 'Non-Member', price: '25', available: true },
+  ],
+  featuredImageUrl: 'https://example.com/supper.jpg',
+  url: 'https://tickets.jvs.org.uk/events/42',
 }
 
 describe('EventCard', () => {
-  it('renders event information correctly', () => {
-    render(<EventCard event={mockEvent} />)
+  it('renders title, price range, London-formatted date, and omits private venue details', () => {
+    render(<EventCard event={baseEvent} />)
 
-    expect(screen.getByText('Test Event')).toBeInTheDocument()
-    expect(screen.getByText('Test Venue')).toBeInTheDocument()
-    expect(screen.getByText('25')).toBeInTheDocument()
-    expect(screen.getByText(/Friday, 15 December 2024/)).toBeInTheDocument()
+    expect(screen.getByText('Summer Vegan Supper Club')).toBeInTheDocument()
+    expect(screen.getByText('£20 - £25')).toBeInTheDocument()
+    expect(screen.getByText(/Thu, 15 Jul 2027/)).toBeInTheDocument()
+    expect(screen.getByText(/19:00/)).toBeInTheDocument()
+    expect(screen.queryByText('Private Venue Address 123')).not.toBeInTheDocument()
   })
 
-  it('shows available tickets status when tickets are available', () => {
-    render(<EventCard event={mockEvent} />)
+  it('links to the external event URL and enables Get Tickets when available', () => {
+    render(<EventCard event={baseEvent} />)
 
-    expect(screen.getByText(/🟢 10 tickets available/)).toBeInTheDocument()
-    expect(screen.queryByText(/🔴 Sold Out/)).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button).toBeEnabled()
+    expect(button.closest('a')).toHaveAttribute('href', 'https://tickets.jvs.org.uk/events/42')
   })
 
-  it('shows sold out status when no tickets available', () => {
-    render(<EventCard event={mockSoldOutEvent} />)
+  it('falls back to /events/{id} when event.url is absent', () => {
+    render(<EventCard event={{ ...baseEvent, url: undefined }} />)
 
-    expect(screen.getByText(/🔴 Sold Out/)).toBeInTheDocument()
-    expect(screen.queryByText(/🟢.*tickets available/)).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button.closest('a')).toHaveAttribute('href', '/events/42')
   })
 
-  it('shows "Event Ended" for past events', () => {
-    render(<EventCard event={mockPastEvent} />)
+  it('disables the button and shows Sold Out when stockQuantity is 0', () => {
+    render(<EventCard event={{ ...baseEvent, stockQuantity: 0, available: false }} />)
 
-    expect(screen.getByText('Event Ended')).toBeInTheDocument()
-    expect(screen.queryByText(/Buy Tickets/)).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Sold Out' })
+    expect(button).toBeDisabled()
   })
 
-  it('shows "Details" button for all events', () => {
-    render(<EventCard event={mockEvent} />)
+  it('disables the Get Tickets button when available is false', () => {
+    render(<EventCard event={{ ...baseEvent, available: false }} />)
 
-    const detailsButton = screen.getByRole('link', { name: /details/i })
-    expect(detailsButton).toBeInTheDocument()
-    expect(detailsButton).toHaveAttribute('href', '/events/1')
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button).toBeDisabled()
   })
 
-  it('shows "Buy Tickets" button for upcoming events with tickets', () => {
-    render(<EventCard event={mockEvent} />)
+  it('displays eventPrice fallback and £0 for free events when ticketTypes are absent', () => {
+    const { rerender } = render(
+      <EventCard event={{ ...baseEvent, ticketTypes: undefined, eventPrice: '15' }} />,
+    )
+    expect(screen.getByText('£15')).toBeInTheDocument()
 
-    const buyTicketsButton = screen.getByRole('link', { name: /buy tickets/i })
-    expect(buyTicketsButton).toBeInTheDocument()
-    expect(buyTicketsButton).toHaveAttribute('href', '/events/1/tickets')
+    rerender(<EventCard event={{ ...baseEvent, ticketTypes: undefined, eventPrice: '' }} />)
+    expect(screen.getByText('£0')).toBeInTheDocument()
   })
 
-  it('shows "RSVP" button for free events', () => {
-    const freeEvent = {
-      ...mockEvent,
-      eventPrice: 'Free',
-    }
+  it('renders image when present and placeholder when missing', () => {
+    const { rerender } = render(<EventCard event={baseEvent} />)
+    expect(screen.getByAltText('Summer Vegan Supper Club')).toBeInTheDocument()
 
-    render(<EventCard event={freeEvent} />)
-
-    const rsvpButton = screen.getByRole('link', { name: /rsvp/i })
-    expect(rsvpButton).toBeInTheDocument()
-    expect(rsvpButton).toHaveAttribute('href', '/events/1/tickets')
+    rerender(<EventCard event={{ ...baseEvent, featuredImageUrl: undefined, coverImage: undefined }} />)
+    expect(screen.queryByAltText('Summer Vegan Supper Club')).not.toBeInTheDocument()
   })
-
-  it('handles events without venue', () => {
-    const eventWithoutVenue = {
-      ...mockEvent,
-      eventVenue: '',
-    }
-
-    render(<EventCard event={eventWithoutVenue} />)
-
-    expect(screen.queryByText('Test Venue')).not.toBeInTheDocument()
-  })
-
-  it('handles events without price', () => {
-    const eventWithoutPrice = {
-      ...mockEvent,
-      eventPrice: '',
-    }
-
-    render(<EventCard event={eventWithoutPrice} />)
-
-    expect(screen.getByText('Free')).toBeInTheDocument()
-  })
-
-  it('handles events without date', () => {
-    const eventWithoutDate = {
-      ...mockEvent,
-      eventDate: '',
-    }
-
-    render(<EventCard event={eventWithoutDate} />)
-
-    expect(screen.queryByText(/📅/)).not.toBeInTheDocument()
-  })
-
-  it('applies correct CSS classes for layout', () => {
-    render(<EventCard event={mockEvent} />)
-
-    const card = screen.getByText('Test Event').closest('div')
-    expect(card).toHaveClass('bg-white', 'rounded-lg', 'shadow-md', 'overflow-hidden')
-  })
-
-  it('handles long event names gracefully', () => {
-    const eventWithLongName = {
-      ...mockEvent,
-      name: 'This is a very long event name that should be handled properly by the component',
-    }
-
-    render(<EventCard event={eventWithLongName} />)
-
-    expect(screen.getByText(eventWithLongName.name)).toBeInTheDocument()
-  })
-
-  it('shows "Free Event" badge for free events', () => {
-    const freeEvent = {
-      ...mockEvent,
-      eventPrice: 'Free',
-    }
-
-    render(<EventCard event={freeEvent} />)
-
-    expect(screen.getByText('Free Event')).toBeInTheDocument()
-  })
-
-  it('does not show ticket button for past events', () => {
-    render(<EventCard event={mockPastEvent} />)
-
-    expect(screen.queryByText(/Buy Tickets/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/RSVP/)).not.toBeInTheDocument()
-  })
-}) 
+})

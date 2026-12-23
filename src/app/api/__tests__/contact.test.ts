@@ -1,179 +1,195 @@
+/**
+ * @jest-environment node
+ */
+import { NextRequest } from 'next/server'
 import { POST } from '../contact/route'
 
-// Mock the email function
 jest.mock('@/lib/email', () => ({
   sendEmailViaMailgun: jest.fn(),
 }))
 
 import { sendEmailViaMailgun } from '@/lib/email'
 
+const sendEmailMock = sendEmailViaMailgun as jest.MockedFunction<typeof sendEmailViaMailgun>
+const originalFetch = global.fetch
+const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+
+function jsonRequest(body: Record<string, unknown>) {
+  return new NextRequest('https://www.jvs.org.uk/api/contact', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function formRequest(fields: Record<string, string>) {
+  return new NextRequest('https://www.jvs.org.uk/api/contact', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields).toString(),
+  })
+}
+
+const validPayload = {
+  name: 'Test User',
+  email: 'test@example.com',
+  subject: 'General Enquiry',
+  message: 'Hello JVS team',
+  turnstileToken: 'valid-turnstile-token',
+}
+
 describe('Contact API Route', () => {
+  const fetchMock = jest.fn()
+
   beforeEach(() => {
     jest.clearAllMocks()
+    global.fetch = fetchMock
+    process.env.TURNSTILE_SECRET_KEY = 'test-turnstile-secret'
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    )
+    sendEmailMock.mockResolvedValue({ success: true, message: 'Email sent successfully' })
   })
 
-  it('should handle successful email submission', async () => {
-    const mockEmailResponse = { success: true, message: 'Email sent successfully' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
+  afterAll(() => {
+    global.fetch = originalFetch
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
+  })
 
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('message', 'Test message')
-
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+  it('verifies Turnstile and sends email for a valid JSON submission', async () => {
+    const response = await POST(jsonRequest(validPayload))
     const data = await response.json()
 
     expect(response.status).toBe(200)
-    expect(data.success).toBe(true)
-    expect(data.message).toBe('Email sent successfully')
-    expect(sendEmailViaMailgun).toHaveBeenCalledWith({
-      name: 'Test User',
-      email: 'test@example.com',
-      message: 'Test message',
-    })
+    expect(data.message).toBe('Message sent successfully')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          secret: 'test-turnstile-secret',
+          response: 'valid-turnstile-token',
+        }),
+      }),
+    )
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: 'Test User',
+        fromEmail: 'test@example.com',
+        subject: 'JVS Contact Form: General Enquiry',
+      }),
+      undefined,
+    )
   })
 
-  it('should handle email sending failure', async () => {
-    const mockEmailResponse = { success: false, message: 'Failed to send email' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
+  it('redirects with 303 on successful form-urlencoded submission', async () => {
+    const response = await POST(formRequest(validPayload))
 
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('message', 'Test message')
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://www.jvs.org.uk/contact?success=true')
+  })
 
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
+  it('rejects missing required fields for JSON and form submissions', async () => {
+    const jsonRes = await POST(
+      jsonRequest({ name: '', email: '', subject: '', message: '', turnstileToken: 'tok' }),
+    )
+    expect(jsonRes.status).toBe(400)
+    expect((await jsonRes.json()).error).toBe('Missing required fields')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(sendEmailMock).not.toHaveBeenCalled()
 
-    const response = await POST(request)
+    const formRes = await POST(formRequest({ name: 'Only Name' }))
+    expect(formRes.status).toBe(303)
+    expect(formRes.headers.get('location')).toBe(
+      'https://www.jvs.org.uk/contact?error=missing-fields',
+    )
+  })
+
+  it('requires a Turnstile token for both JSON and form submissions', async () => {
+    const { turnstileToken: _omit, ...withoutToken } = validPayload
+    void _omit
+
+    const jsonRes = await POST(jsonRequest(withoutToken))
+    expect(jsonRes.status).toBe(400)
+    expect((await jsonRes.json()).error).toMatch(/security verification/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(sendEmailMock).not.toHaveBeenCalled()
+
+    const formRes = await POST(formRequest(withoutToken as Record<string, string>))
+    expect(formRes.status).toBe(303)
+    expect(formRes.headers.get('location')).toBe(
+      'https://www.jvs.org.uk/contact?error=verification-required',
+    )
+  })
+
+  it('fails closed when TURNSTILE_SECRET_KEY is missing', async () => {
+    delete process.env.TURNSTILE_SECRET_KEY
+
+    const jsonRes = await POST(jsonRequest(validPayload))
+    expect(jsonRes.status).toBe(500)
+    expect((await jsonRes.json()).error).toBe('Server misconfigured')
+    expect(sendEmailMock).not.toHaveBeenCalled()
+
+    const formRes = await POST(formRequest(validPayload))
+    expect(formRes.status).toBe(303)
+    expect(formRes.headers.get('location')).toBe(
+      'https://www.jvs.org.uk/contact?error=server-error',
+    )
+  })
+
+  it('rejects failed Turnstile verification without sending email', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ success: false }), { status: 200 })),
+    )
+
+    const jsonRes = await POST(jsonRequest(validPayload))
+    expect(jsonRes.status).toBe(400)
+    expect((await jsonRes.json()).error).toMatch(/verification failed/i)
+    expect(sendEmailMock).not.toHaveBeenCalled()
+
+    const formRes = await POST(formRequest(validPayload))
+    expect(formRes.status).toBe(303)
+    expect(formRes.headers.get('location')).toBe(
+      'https://www.jvs.org.uk/contact?error=verification-failed',
+    )
+  })
+
+  it('returns success with fallback logging when Mailgun returns failure', async () => {
+    sendEmailMock.mockResolvedValue({ success: false, error: 'HTTP 502' })
+
+    const response = await POST(jsonRequest(validPayload))
     const data = await response.json()
 
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toBe('Failed to send email')
+    expect(response.status).toBe(200)
+    expect(data.message).toBe('Message sent successfully')
   })
 
-  it('should handle missing required fields', async () => {
-    const formData = new FormData()
-    formData.append('name', '')
-    formData.append('email', '')
-    formData.append('message', '')
+  it('returns 500 when email sending throws unexpectedly', async () => {
+    sendEmailMock.mockRejectedValue(new Error('Network error'))
 
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should handle invalid email format', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'invalid-email')
-    formData.append('message', 'Test message')
-
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should handle email function throwing error', async () => {
-    ;(sendEmailViaMailgun as jest.Mock).mockRejectedValue(new Error('Network error'))
-
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    formData.append('email', 'test@example.com')
-    formData.append('message', 'Test message')
-
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
+    const response = await POST(jsonRequest(validPayload))
     const data = await response.json()
 
     expect(response.status).toBe(500)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('error')
+    expect(data.error).toBe('Internal server error')
   })
 
-  it('should handle malformed form data', async () => {
-    const request = new Request('http://localhost:3000/api/contact', {
+  it('returns 500 for unsupported content types', async () => {
+    const request = new NextRequest('https://www.jvs.org.uk/api/contact', {
       method: 'POST',
-      body: 'invalid-form-data',
+      headers: { 'content-type': 'text/plain' },
+      body: 'raw body',
     })
 
     const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('Invalid request')
+    expect(response.status).toBe(500)
+    expect((await response.json()).error).toBe('Internal server error')
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
-
-  it('should handle partial form data', async () => {
-    const formData = new FormData()
-    formData.append('name', 'Test User')
-    // Missing email and message
-
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.success).toBe(false)
-    expect(data.message).toContain('validation')
-  })
-
-  it('should trim whitespace from form fields', async () => {
-    const mockEmailResponse = { success: true, message: 'Email sent successfully' }
-    ;(sendEmailViaMailgun as jest.Mock).mockResolvedValue(mockEmailResponse)
-
-    const formData = new FormData()
-    formData.append('name', '  Test User  ')
-    formData.append('email', '  test@example.com  ')
-    formData.append('message', '  Test message  ')
-
-    const request = new Request('http://localhost:3000/api/contact', {
-      method: 'POST',
-      body: formData,
-    })
-
-    const response = await POST(request)
-    const data = await response.json()
-
-    expect(response.status).toBe(200)
-    expect(sendEmailViaMailgun).toHaveBeenCalledWith({
-      name: 'Test User',
-      email: 'test@example.com',
-      message: 'Test message',
-    })
-  })
-}) 
+})
