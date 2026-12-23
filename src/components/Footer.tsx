@@ -8,7 +8,7 @@ import {
   NEWSLETTER_ACCEPTED_MESSAGE,
   NEWSLETTER_FAILURE_MESSAGE,
   NEWSLETTER_UNCERTAIN_MESSAGE,
-  formatPartialNewsletterMessage,
+  NewsletterAudienceKey,
   parseNewsletterApiResponse,
 } from '@/lib/newsletterOutcome';
 
@@ -68,6 +68,10 @@ export default function Footer() {
     setSubmitStatus('idle');
     setStatusMessage('');
 
+    const submittedAudiences: NewsletterAudienceKey[] = [];
+    if (subscribeNewsletter) submittedAudiences.push('newsletter');
+    if (subscribeEvents) submittedAudiences.push('events');
+
     try {
       const response = await fetch('/api/newsletter', {
         method: 'POST',
@@ -83,28 +87,30 @@ export default function Footer() {
       });
 
       const raw = await response.json().catch(() => null);
-      const parsed = parseNewsletterApiResponse(raw);
+      const parsed = parseNewsletterApiResponse(raw, response.status, submittedAudiences);
 
-      if (response.status === 200 && parsed?.outcome === 'accepted') {
+      if (parsed?.outcome === 'accepted') {
         setSubmitStatus('success');
-        setStatusMessage(parsed.message || NEWSLETTER_ACCEPTED_MESSAGE);
+        setStatusMessage(parsed.message);
         setEmail('');
       } else if (parsed?.outcome === 'partial') {
         setSubmitStatus('partial');
-        setStatusMessage(parsed.message || formatPartialNewsletterMessage(parsed.failedAudiences));
+        setStatusMessage(parsed.message);
         // Keep email and only leave unresolved audience(s) selected for safe retry.
         setSubscribeNewsletter(parsed.failedAudiences.includes('newsletter'));
         setSubscribeEvents(parsed.failedAudiences.includes('events'));
-      } else if (parsed?.uncertain) {
+      } else if (parsed) {
+        setSubmitStatus('error');
+        setStatusMessage(parsed.message);
+      } else {
+        // Malformed or contradictory server response after dispatch: do not clear email or change selections.
         setSubmitStatus('error');
         setStatusMessage(NEWSLETTER_UNCERTAIN_MESSAGE);
-      } else {
-        setSubmitStatus('error');
-        setStatusMessage(parsed?.message || NEWSLETTER_FAILURE_MESSAGE);
       }
     } catch {
+      // Browser network failure after dispatch: outcome cannot be confirmed.
       setSubmitStatus('error');
-      setStatusMessage(NEWSLETTER_FAILURE_MESSAGE);
+      setStatusMessage(NEWSLETTER_UNCERTAIN_MESSAGE);
     } finally {
       resetTurnstile();
       submittingRef.current = false;

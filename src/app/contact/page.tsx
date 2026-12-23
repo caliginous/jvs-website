@@ -6,6 +6,10 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useEmailSettings } from '@/hooks/useEmailSettings';
 import { Turnstile } from '@marsidev/react-turnstile';
+import {
+  isAcceptedEnquiryResponse,
+  resolveEnquiryErrorMessage,
+} from '@/lib/enquiryOutcome';
 
 const DEFAULT_DELIVERY_ERROR =
   "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.";
@@ -104,7 +108,7 @@ function ContactPageContent() {
 
       const data = await response.json().catch(() => null);
 
-      if (response.status === 200 && data && (data.outcome === 'accepted' || data.ok === true)) {
+      if (isAcceptedEnquiryResponse(response.status, data)) {
         setSubmitStatus('success');
 
         // Track successful contact form submission only after server confirms acceptance.
@@ -127,9 +131,7 @@ function ContactPageContent() {
       } else {
         setSubmitStatus('error');
         setErrorMessage(
-          data && typeof data.error === 'string' && data.error.trim()
-            ? data.error
-            : DEFAULT_DELIVERY_ERROR
+          resolveEnquiryErrorMessage(response.status, data, DEFAULT_DELIVERY_ERROR)
         );
       }
     } catch {
@@ -278,6 +280,7 @@ function ContactPageContent() {
               )}
               
               <form onSubmit={handleSubmit} action="/api/contact" method="POST" className="space-y-6">
+                <fieldset disabled={isSubmitting} className="space-y-6">
                 <div>
                   <label htmlFor="name" className="block text-sm font-medium text-gray-700 mb-2">
                     Name
@@ -344,6 +347,7 @@ function ContactPageContent() {
                     required
                   ></textarea>
                 </div>
+                </fieldset>
 
                 {/* Cloudflare Turnstile */}
                 <div className="flex justify-center">

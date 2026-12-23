@@ -4,6 +4,10 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import {
+  isAcceptedEnquiryResponse,
+  resolveEnquiryErrorMessage,
+} from '@/lib/enquiryOutcome';
 
 const DEFAULT_DELIVERY_ERROR =
   "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.";
@@ -83,7 +87,7 @@ export default function VenueHirePage() {
 
       const data = await response.json().catch(() => null);
 
-      if (response.status === 200 && data && (data.outcome === 'accepted' || data.ok === true)) {
+      if (isAcceptedEnquiryResponse(response.status, data)) {
         setSubmitStatus('success');
 
         // Track successful form submission only after server confirms acceptance.
@@ -110,9 +114,7 @@ export default function VenueHirePage() {
       } else {
         setSubmitStatus('error');
         setErrorMessage(
-          data && typeof data.error === 'string' && data.error.trim()
-            ? data.error
-            : DEFAULT_DELIVERY_ERROR
+          resolveEnquiryErrorMessage(response.status, data, DEFAULT_DELIVERY_ERROR)
         );
       }
     } catch {
@@ -483,6 +485,7 @@ export default function VenueHirePage() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-6">
+              <fieldset disabled={isSubmitting} className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
                   <label htmlFor="name" className="block text-sm font-medium text-neutral-700 mb-2">
@@ -618,6 +621,7 @@ export default function VenueHirePage() {
                   className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
                 />
               </div>
+              </fieldset>
 
               {/* Cloudflare Turnstile */}
               <div className="flex justify-center">

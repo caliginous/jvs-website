@@ -4,6 +4,10 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import {
+  isAcceptedEnquiryResponse,
+  resolveEnquiryErrorMessage,
+} from '@/lib/enquiryOutcome';
 
 const DEFAULT_DELIVERY_ERROR =
   "We couldn't confirm that your message was sent. Please try again or email zoe@jvs.org.uk.";
@@ -77,7 +81,7 @@ export default function ContactZoePage() {
 
       const data = await response.json().catch(() => null);
 
-      if (response.status === 200 && data && (data.outcome === 'accepted' || data.ok === true)) {
+      if (isAcceptedEnquiryResponse(response.status, data)) {
         setSubmitStatus('success');
         setFormData({
           name: '',
@@ -88,9 +92,7 @@ export default function ContactZoePage() {
       } else {
         setSubmitStatus('error');
         setErrorMessage(
-          data && typeof data.error === 'string' && data.error.trim()
-            ? data.error
-            : DEFAULT_DELIVERY_ERROR
+          resolveEnquiryErrorMessage(response.status, data, DEFAULT_DELIVERY_ERROR)
         );
       }
     } catch {
@@ -146,6 +148,7 @@ export default function ContactZoePage() {
             )}
             
             <form onSubmit={handleSubmit} className="space-y-6">
+              <fieldset disabled={isSubmitting} className="space-y-6">
               <div>
                 <label htmlFor="name" className="block text-sm font-medium text-gray-700 mb-2">
                   Name
@@ -206,6 +209,7 @@ export default function ContactZoePage() {
                   required
                 ></textarea>
               </div>
+              </fieldset>
 
               {/* Cloudflare Turnstile */}
               <div className="flex justify-center">

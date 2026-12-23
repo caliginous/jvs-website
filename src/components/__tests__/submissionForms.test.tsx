@@ -2,7 +2,9 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import {
   NEWSLETTER_ACCEPTED_MESSAGE,
+  NEWSLETTER_PARTIAL_UNCERTAIN_MESSAGE,
   NEWSLETTER_UNCERTAIN_MESSAGE,
+  NEWSLETTER_VERIFICATION_FAILURE_MESSAGE,
 } from '@/lib/newsletterOutcome';
 
 const mockTrackContactFormSubmit = jest.fn();
@@ -80,18 +82,21 @@ const RealFooter = jest.requireActual('@/components/Footer').default;
 function captureConsole() {
   const entries: string[] = [];
   const origLog = console.log;
+  const origInfo = console.info;
   const origWarn = console.warn;
   const origErr = console.error;
   const push = (...args: unknown[]) => {
     entries.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   };
   console.log = push;
+  console.info = push;
   console.warn = push;
   console.error = push;
   return {
     entries,
     restore: () => {
       console.log = origLog;
+      console.info = origInfo;
       console.warn = origWarn;
       console.error = origErr;
     },
@@ -352,7 +357,7 @@ describe('P0-09 client submission forms', () => {
           acceptedAudiences: [],
           failedAudiences: ['newsletter', 'events'],
           uncertain: true,
-          message: NEWSLETTER_UNCERTAIN_MESSAGE,
+          phase: 'provider',
         }),
       );
 
@@ -366,6 +371,93 @@ describe('P0-09 client submission forms', () => {
       expect(alert).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
       expect(emailInput).toHaveValue('synth-uncertain@example.com');
       expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects contradictory HTTP 200 and HTTP 500 partial payloads without clearing email or changing checkboxes', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(
+          mockJsonResponse(200, {
+            outcome: 'accepted',
+            acceptedAudiences: [],
+            failedAudiences: ['events'],
+            uncertain: true,
+          }),
+        )
+        .mockResolvedValueOnce(
+          mockJsonResponse(500, {
+            outcome: 'partial',
+            acceptedAudiences: ['newsletter'],
+            failedAudiences: ['newsletter'],
+          }),
+        );
+
+      render(<SubscribePage />);
+      const emailInput = screen.getByLabelText(/email address/i);
+      const newsletterCb = screen.getByLabelText(/newsletter/i);
+      const eventsCb = screen.getByLabelText(/event updates/i);
+      fireEvent.change(emailInput, { target: { value: 'synth-bad@example.com' } });
+      solveTurnstile('tok-bad-1');
+      fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+
+      const alert1 = await screen.findByRole('alert');
+      expect(alert1).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+      expect(emailInput).toHaveValue('synth-bad@example.com');
+      expect(newsletterCb).toBeChecked();
+      expect(eventsCb).toBeChecked();
+
+      solveTurnstile('tok-bad-2');
+      fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+
+      const alert2 = await screen.findByRole('alert');
+      expect(alert2).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+      expect(emailInput).toHaveValue('synth-bad@example.com');
+      expect(newsletterCb).toBeChecked();
+      expect(eventsCb).toBeChecked();
+    });
+
+    it('distinguishes partial uncertain (inbox guidance) from pre-provider verification unavailability', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(
+          mockJsonResponse(207, {
+            outcome: 'partial',
+            acceptedAudiences: ['newsletter'],
+            failedAudiences: ['events'],
+            uncertainAudiences: ['events'],
+            uncertain: true,
+            phase: 'provider',
+          }),
+        )
+        .mockResolvedValueOnce(
+          mockJsonResponse(503, {
+            outcome: 'unavailable',
+            acceptedAudiences: [],
+            failedAudiences: [],
+            uncertain: false,
+            phase: 'verification',
+          }),
+        );
+
+      render(<SubscribePage />);
+      const emailInput = screen.getByLabelText(/email address/i);
+      const newsletterCb = screen.getByLabelText(/newsletter/i);
+      const eventsCb = screen.getByLabelText(/event updates/i);
+      fireEvent.change(emailInput, { target: { value: 'synth-phase@example.com' } });
+      solveTurnstile('tok-p1');
+      fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+
+      const partialAlert = await screen.findByRole('alert');
+      expect(partialAlert).toHaveTextContent(NEWSLETTER_PARTIAL_UNCERTAIN_MESSAGE);
+      expect(emailInput).toHaveValue('synth-phase@example.com');
+      expect(newsletterCb).not.toBeChecked();
+      expect(eventsCb).toBeChecked();
+
+      solveTurnstile('tok-p2');
+      fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+
+      const verifyAlert = await screen.findByRole('alert');
+      expect(verifyAlert).toHaveTextContent(NEWSLETTER_VERIFICATION_FAILURE_MESSAGE);
+      expect(verifyAlert.textContent?.toLowerCase()).not.toContain('inbox');
+      expect(eventsCb).toBeChecked();
     });
   });
 
@@ -429,25 +521,165 @@ describe('P0-09 client submission forms', () => {
       }
     });
 
-    it('retains email and logs no PII on total failure', async () => {
+    it('rejects contradictory payloads and uses uncertainty guidance on browser network failure', async () => {
       const log = captureConsole();
-      (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('network boom synth-footer-err@example.com'));
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(
+          mockJsonResponse(200, {
+            outcome: 'accepted',
+            acceptedAudiences: [],
+            failedAudiences: ['events'],
+            uncertain: true,
+          }),
+        )
+        .mockRejectedValueOnce(new Error('network boom synth-footer-err@example.com'));
 
       try {
         render(<RealFooter />);
         const emailInput = screen.getByPlaceholderText(/enter your email/i);
+        const checkboxes = screen.getAllByRole('checkbox');
         fireEvent.change(emailInput, { target: { value: 'synth-footer-err@example.com' } });
-        solveTurnstile('tok-foot-err');
+        solveTurnstile('tok-foot-bad');
 
         fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
-        const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent(/couldn't process your subscription/i);
+        const alert1 = await screen.findByRole('alert');
+        expect(alert1).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
         expect(emailInput).toHaveValue('synth-footer-err@example.com');
-        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+        expect(checkboxes[0]).toBeChecked();
+        expect(checkboxes[1]).toBeChecked();
+
+        solveTurnstile('tok-foot-net');
+        fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+        const alert2 = await screen.findByRole('alert');
+        expect(alert2).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+        expect(emailInput).toHaveValue('synth-footer-err@example.com');
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(2);
         expect(log.entries.join('\n')).not.toContain('synth-footer-err@example.com');
       } finally {
         log.restore();
       }
+    });
+  });
+
+  describe('P009-07 & P009-10 enquiry strict contracts and in-flight field protection', () => {
+    it('rejects contradictory 200 { ok: true, outcome: rejected } on all three enquiry forms without clearing or analytics', async () => {
+      // Contact
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(200, { ok: true, outcome: 'rejected' }),
+      );
+      const { unmount: unmount1 } = render(<ContactPage />);
+      fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'C Name' } });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'c@example.com' } });
+      fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'general' } });
+      fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'C Msg' } });
+      solveTurnstile('tok-c-bad');
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+      await screen.findByRole('alert');
+      expect(screen.getByLabelText(/message/i)).toHaveValue('C Msg');
+      expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+      unmount1();
+
+      // Contact Zoe
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(200, { ok: true, outcome: 'rejected' }),
+      );
+      const { unmount: unmount2 } = render(<ContactZoePage />);
+      fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'Z Name' } });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'z@example.com' } });
+      fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'Hi' } });
+      fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'Z Msg' } });
+      solveTurnstile('tok-z-bad');
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+      await screen.findByRole('alert');
+      expect(screen.getByLabelText(/message/i)).toHaveValue('Z Msg');
+      unmount2();
+
+      // Venue Hire
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(200, { ok: true, outcome: 'rejected' }),
+      );
+      render(<VenueHirePage />);
+      fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'V Name' } });
+      fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'v@example.com' } });
+      fireEvent.change(screen.getByLabelText(/mobile number/i), { target: { value: '07700900002' } });
+      fireEvent.change(screen.getByLabelText(/which spaces/i), { target: { value: 'The Main Hall' } });
+      fireEvent.change(screen.getByLabelText(/preferred dates/i), { target: { value: '20 May 2027' } });
+      fireEvent.change(screen.getByLabelText(/preferred times/i), { target: { value: '10am-2pm' } });
+      fireEvent.change(screen.getByLabelText(/tell us about your event/i), { target: { value: 'V Msg' } });
+      solveTurnstile('tok-v-bad');
+      fireEvent.click(screen.getByRole('button', { name: /request quote/i }));
+      await screen.findByRole('alert');
+      expect(screen.getByLabelText(/tell us about your event/i)).toHaveValue('V Msg');
+      expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+    });
+
+    it('disables editable fields while submissions are in flight and re-enables after settlement on all three enquiry forms', async () => {
+      // Contact
+      let resolveContact!: (v: Response) => void;
+      (global.fetch as jest.Mock).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { resolveContact = resolve; }),
+      );
+      const { unmount: unmount1 } = render(<ContactPage />);
+      fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'C Name' } });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'c@example.com' } });
+      fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'general' } });
+      fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'Initial msg' } });
+      solveTurnstile('tok-c-def');
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+      expect(screen.getByLabelText(/message/i)).toBeDisabled();
+      expect(screen.getByLabelText(/name/i)).toBeDisabled();
+      await act(async () => {
+        resolveContact(mockJsonResponse(200, { ok: true, outcome: 'accepted' }));
+      });
+      await screen.findByRole('status');
+      expect(screen.getByLabelText(/message/i)).toBeEnabled();
+      expect(screen.getByLabelText(/message/i)).toHaveValue('');
+      await waitFor(() => expect(mockTrackContactFormSubmit).toHaveBeenCalledTimes(1));
+      unmount1();
+
+      // Contact Zoe
+      let resolveZoe!: (v: Response) => void;
+      (global.fetch as jest.Mock).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { resolveZoe = resolve; }),
+      );
+      const { unmount: unmount2 } = render(<ContactZoePage />);
+      fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'Z Name' } });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'z@example.com' } });
+      fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'Hi' } });
+      fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'Zoe initial' } });
+      solveTurnstile('tok-z-def');
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+      expect(screen.getByLabelText(/message/i)).toBeDisabled();
+      await act(async () => {
+        resolveZoe(mockJsonResponse(200, { ok: true, outcome: 'accepted' }));
+      });
+      await screen.findByRole('status');
+      expect(screen.getByLabelText(/message/i)).toBeEnabled();
+      expect(screen.getByLabelText(/message/i)).toHaveValue('');
+      unmount2();
+
+      // Venue Hire
+      let resolveVh!: (v: Response) => void;
+      (global.fetch as jest.Mock).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { resolveVh = resolve; }),
+      );
+      render(<VenueHirePage />);
+      fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'V Name' } });
+      fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'v@example.com' } });
+      fireEvent.change(screen.getByLabelText(/mobile number/i), { target: { value: '07700900002' } });
+      fireEvent.change(screen.getByLabelText(/which spaces/i), { target: { value: 'The Main Hall' } });
+      fireEvent.change(screen.getByLabelText(/preferred dates/i), { target: { value: '20 May 2027' } });
+      fireEvent.change(screen.getByLabelText(/preferred times/i), { target: { value: '10am-2pm' } });
+      fireEvent.change(screen.getByLabelText(/tell us about your event/i), { target: { value: 'VH initial' } });
+      solveTurnstile('tok-v-def');
+      fireEvent.click(screen.getByRole('button', { name: /request quote/i }));
+      expect(screen.getByLabelText(/tell us about your event/i)).toBeDisabled();
+      await act(async () => {
+        resolveVh(mockJsonResponse(200, { ok: true, outcome: 'accepted' }));
+      });
+      await screen.findByRole('status');
+      expect(screen.getByLabelText(/tell us about your event/i)).toBeEnabled();
+      expect(screen.getByLabelText(/tell us about your event/i)).toHaveValue('');
     });
   });
 });
