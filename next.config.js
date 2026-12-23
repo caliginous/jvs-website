@@ -5,6 +5,16 @@ const resolvedSiteUrl =
     ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}`
     : undefined);
 
+function resolvePublicVercelEnv() {
+  const serverEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
+  const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
+  const known = new Set(['production', 'preview', 'development']);
+  if (serverEnv && !known.has(serverEnv)) return 'unknown';
+  if (publicEnv && !known.has(publicEnv)) return 'unknown';
+  if (serverEnv && publicEnv && serverEnv !== publicEnv) return 'unknown';
+  return serverEnv || publicEnv || '';
+}
+
 const nextConfig = {
   trailingSlash: false,
   images: {
@@ -29,6 +39,7 @@ const nextConfig = {
   },
   env: {
     NEXT_PUBLIC_SITE_URL: resolvedSiteUrl,
+    NEXT_PUBLIC_VERCEL_ENV: resolvePublicVercelEnv(),
   },
 };
 
