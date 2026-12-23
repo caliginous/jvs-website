@@ -1,4 +1,5 @@
 import { createClient } from '@sanity/client'
+import { getSanityApiToken, isPreviewOrRestrictedEnvironment } from '@/lib/envPolicy'
 
 export class RecipeCatalogueError extends Error {
   constructor() {
@@ -12,13 +13,14 @@ export async function getPublishedRecipeById(id: string): Promise<string | null>
   const dataset = process.env.SANITY_DATASET || 'production'
   if (!projectId) throw new RecipeCatalogueError()
 
+  const token = getSanityApiToken()
   const client = createClient({
     projectId,
     dataset,
     apiVersion: '2024-01-01',
-    useCdn: false,
+    useCdn: isPreviewOrRestrictedEnvironment() && !token,
     perspective: 'published',
-    token: process.env.SANITY_API_TOKEN || undefined,
+    token,
   })
 
   try {

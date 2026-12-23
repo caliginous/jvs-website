@@ -1,5 +1,6 @@
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
+import { isRevalidationAllowed } from '@/lib/envPolicy';
 import { TESSERA_EVENTS_CACHE_TAG } from '@/lib/tessera-api';
 import { timingSafeEqualStrings } from '@/lib/timingSafe';
 
@@ -56,6 +57,9 @@ function extractSecret(request: NextRequest, body: any): string | null {
 }
 
 function assertSecret(request: NextRequest, body: any): NextResponse | null {
+  if (!isRevalidationAllowed()) {
+    return NextResponse.json({ message: 'Revalidation disabled in preview' }, { status: 503, headers: corsHeaders });
+  }
   const expected = process.env.REVALIDATION_SECRET;
   if (!expected) {
     console.error('REVALIDATION_SECRET is not configured');

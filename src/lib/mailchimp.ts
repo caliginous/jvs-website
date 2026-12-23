@@ -1,3 +1,4 @@
+import { isMailchimpAllowed } from './envPolicy'
 import { logOperationalEvent } from './safeLog'
 
 export const NEWSLETTER_AUDIENCE_ID = '77ab04b46d'
@@ -103,6 +104,7 @@ function isConfirmedPendingMemberResponse(
 }
 
 export function isMailchimpConfigured(): boolean {
+  if (!isMailchimpAllowed()) return false
   const apiKey = (process.env.MAILCHIMP_API_KEY || '').trim()
   const serverPrefix = (process.env.MAILCHIMP_SERVER_PREFIX || 'us4').trim()
   return apiKey.length > 0 && SERVER_PREFIX_RE.test(serverPrefix)
@@ -126,6 +128,23 @@ export async function subscribeToMailchimpList(options: {
   const route = options.route ?? 'mailchimp'
   const audience = audienceFromListId(options.listId)
   const requestId = options.requestId
+
+  if (!isMailchimpAllowed()) {
+    logOperationalEvent({
+      route,
+      operation: 'mailchimp_subscribe',
+      outcome: 'misconfigured',
+      audience,
+      requestId,
+    })
+    return {
+      success: false,
+      alreadySubscribed: false,
+      outcome: 'misconfigured',
+      error: 'Subscription service disabled in this environment',
+    }
+  }
+
   const apiKey = (process.env.MAILCHIMP_API_KEY || '').trim()
   const serverPrefix = (process.env.MAILCHIMP_SERVER_PREFIX || 'us4').trim()
 

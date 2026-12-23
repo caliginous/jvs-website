@@ -7,16 +7,28 @@ declare global {
   }
 }
 
+function isClientAnalyticsAllowed(): boolean {
+  if (typeof window === 'undefined') return false;
+  const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
+  if (publicEnv === 'preview' || (publicEnv && !['production', 'development'].includes(publicEnv))) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.jvsAnalytics === 'disabled') {
+    return false;
+  }
+  return true;
+}
+
 // Initialize dataLayer if it doesn't exist
 export const initDataLayer = () => {
-  if (typeof window !== 'undefined') {
+  if (isClientAnalyticsAllowed()) {
     window.dataLayer = window.dataLayer || [];
   }
 };
 
 // Generic GTM event push
 export const pushToDataLayer = (event: Record<string, unknown>) => {
-  if (typeof window !== 'undefined') {
+  if (isClientAnalyticsAllowed()) {
     window.dataLayer = window.dataLayer || [];
     window.dataLayer.push(event);
   }
@@ -24,7 +36,7 @@ export const pushToDataLayer = (event: Record<string, unknown>) => {
 
 // Helper for gtag calls
 const gtag = (...args: any[]) => {
-  if (typeof window !== 'undefined') {
+  if (isClientAnalyticsAllowed()) {
     window.dataLayer = window.dataLayer || [];
     window.dataLayer.push(args);
   }

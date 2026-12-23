@@ -1,9 +1,14 @@
 import type { MetadataRoute } from 'next';
 import { getSanityArticles } from '@/lib/articles/clients/sanity';
+import { shouldBlockIndexing } from '@/lib/envPolicy';
 import { getSanityRecipes } from '@/lib/recipes/clients/sanity';
 import { createClient } from '@sanity/client';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if (shouldBlockIndexing()) {
+    return [];
+  }
+
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app';
 
   const [articles, recipes, magazines] = await Promise.all([
@@ -52,5 +57,3 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...magazineUrls,
   ];
 }
-
-

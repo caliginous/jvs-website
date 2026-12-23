@@ -1,6 +1,7 @@
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import MagazineClient from './MagazineClient';
+import { getSanityApiToken, isPreviewOrRestrictedEnvironment } from '@/lib/envPolicy';
 
 interface Magazine {
   id: string;
@@ -27,7 +28,7 @@ async function getMagazines(params?: { q?: string; category?: string; tag?: stri
       console.warn('⚠️ [MAGAZINE] Sanity not configured; falling back to empty list');
       return [];
     }
-    const token = process.env.SANITY_API_TOKEN;
+    const token = getSanityApiToken();
     const client = createClient({ projectId, dataset, apiVersion: '2024-01-01', useCdn: !token, token, perspective: 'published' as any });
 
     const filters: string[] = [];
@@ -54,7 +55,7 @@ async function getMagazines(params?: { q?: string; category?: string; tag?: stri
       tag,
       year: year ? Number(year) : undefined,
     } as Record<string, unknown>);
-    if (!docs || docs.length === 0) {
+    if ((!docs || docs.length === 0) && !isPreviewOrRestrictedEnvironment()) {
       // Fallback via API route (ensures token-based access in all envs)
       const base =
         process.env.NEXT_PUBLIC_SITE_URL

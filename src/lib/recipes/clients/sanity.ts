@@ -1,5 +1,6 @@
 import { createClient } from '@sanity/client';
 import { unstable_cache } from 'next/cache';
+import { getSanityApiToken, isPreviewOrRestrictedEnvironment, isSanityMutationAllowed } from '@/lib/envPolicy';
 
 // Lazily create a Sanity client at runtime so env is read per-request (avoids build-time inlining)
 function getSanityClient() {
@@ -8,13 +9,14 @@ function getSanityClient() {
   if (!projectId || !dataset) {
     return null;
   }
+  const token = getSanityApiToken();
   return createClient({
     projectId,
     dataset,
     apiVersion: '2024-01-01',
-    useCdn: false,
+    useCdn: isPreviewOrRestrictedEnvironment() && !token,
     perspective: 'published',
-    token: process.env.SANITY_API_TOKEN || undefined,
+    token,
   });
 }
 
@@ -55,6 +57,10 @@ export interface SanityRecipe {
 
 // Create a new recipe in Sanity
 export async function createSanityRecipe(recipeData: Omit<SanityRecipe, '_id' | '_type' | 'createdAt' | 'updatedAt'>): Promise<SanityRecipe | null> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe creation disabled in this environment');
+    return null;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');
@@ -218,6 +224,10 @@ export const getSanityRecipeBySlugCached = unstable_cache(
 
 // Update a recipe in Sanity
 export async function updateSanityRecipe(id: string, updates: Partial<SanityRecipe>): Promise<SanityRecipe | null> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe update disabled in this environment');
+    return null;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');
@@ -243,6 +253,10 @@ export async function updateSanityRecipe(id: string, updates: Partial<SanityReci
 
 // Delete a recipe from Sanity
 export async function deleteSanityRecipe(id: string): Promise<boolean> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe deletion disabled in this environment');
+    return false;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');

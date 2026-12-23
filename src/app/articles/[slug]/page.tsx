@@ -4,6 +4,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import Link from 'next/link';
 import { getSanityArticleBySlugCached } from '@/lib/articles/clients/sanity';
+import { shouldBlockIndexing } from '@/lib/envPolicy';
 import {
   convertPortableTextToHtml,
   mapSafeSanityAuthor,
@@ -84,7 +85,9 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
   const title = sanity?.seo?.metaTitle || sanity?.title || 'Article';
   const description = sanity?.seo?.metaDescription || sanity?.excerpt || '';
   const ogImage = sanity?.seo?.ogImageUrl || sanity?.externalImageUrl || sanity?.featuredImage?.asset?.url;
-  const url = `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app'}/articles/${slug}`;
+  const blockIndexing = shouldBlockIndexing();
+  const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || (blockIndexing ? '' : 'https://jvs-vercel.vercel.app');
+  const url = baseUrl ? `${baseUrl}/articles/${slug}` : undefined;
 
   return {
     title,
@@ -92,7 +95,7 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
     openGraph: {
       title,
       description,
-      url,
+      ...(url ? { url } : {}),
       type: 'article',
       images: ogImage ? [{ url: ogImage }] : undefined,
     },
@@ -102,7 +105,11 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
       description,
       images: ogImage ? [ogImage] : undefined,
     },
-    alternates: { canonical: url },
+    ...(blockIndexing
+      ? { robots: { index: false, follow: false } }
+      : url
+        ? { alternates: { canonical: url } }
+        : {}),
   };
 }
 

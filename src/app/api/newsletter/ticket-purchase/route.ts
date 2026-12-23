@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRevalidationAllowed } from '@/lib/envPolicy';
 import {
   EVENTS_AUDIENCE_ID,
   NEWSLETTER_AUDIENCE_ID,
@@ -14,6 +15,9 @@ function bearerToken(request: NextRequest): string | null {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isRevalidationAllowed()) {
+    return NextResponse.json({ error: 'Endpoint disabled in preview' }, { status: 503 });
+  }
   const expectedSecret = process.env.REVALIDATION_SECRET?.trim();
   if (!expectedSecret) {
     console.error('REVALIDATION_SECRET is not configured');

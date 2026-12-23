@@ -1,3 +1,5 @@
+import { getTurnstileSecretKey } from './envPolicy'
+
 export type TurnstileResult = 'ok' | 'rejected' | 'misconfigured' | 'unavailable'
 
 const CREDENTIAL_ERRORS = new Set([
@@ -21,7 +23,7 @@ export async function verifyTurnstile(token: string): Promise<TurnstileResult> {
   const trimmedToken = token.trim()
   if (!trimmedToken || trimmedToken.length > TURNSTILE_MAX_TOKEN_LENGTH) return 'rejected'
 
-  const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim()
+  const secret = getTurnstileSecretKey()
   if (!secret) return 'misconfigured'
 
   const controller = new AbortController()

@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import Link from 'next/link';
+import { shouldBlockIndexing } from '@/lib/envPolicy';
 import {
   fetchTesseraEvents,
   getTesseraBookingTarget,
@@ -91,21 +92,26 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
   const description = formattedSelectedDate
     ? `${formattedSelectedDate} — ${baseDescription}`
     : baseDescription;
-  const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk';
-  const url = getTesseraShareUrl(siteOrigin, slug, {
-    dateId: requestedDateId,
-    explicitParentKind,
-  });
+  const blockIndexing = shouldBlockIndexing();
+  const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || (blockIndexing ? '' : 'https://jvs.org.uk');
+  const url = siteOrigin
+    ? getTesseraShareUrl(siteOrigin, slug, {
+        dateId: requestedDateId,
+        explicitParentKind,
+      })
+    : undefined;
 
-  const ogImage = event.coverImage || `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk'}/images/jvs-og-default.jpg`;
+  const ogImage =
+    event.coverImage || (siteOrigin ? `${siteOrigin}/images/jvs-og-default.jpg` : undefined);
 
   return {
     title,
     description,
+    ...(blockIndexing ? { robots: { index: false, follow: false } } : {}),
     openGraph: {
       title,
       description,
-      url,
+      ...(url ? { url } : {}),
       type: 'website',
       siteName: 'Jewish Vegan Society',
       images: ogImage

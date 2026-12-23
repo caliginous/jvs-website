@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { REVALIDATION_ENABLED } from '@/lib/articles/flags';
+import { isRevalidationAllowed } from '@/lib/envPolicy';
 import { timingSafeEqualStrings } from '@/lib/timingSafe';
 
 export async function POST(request: NextRequest) {
   try {
+    if (!isRevalidationAllowed()) {
+      return NextResponse.json({ error: 'Revalidation disabled in preview' }, { status: 503 });
+    }
     if (!REVALIDATION_ENABLED) {
       return NextResponse.json({ error: 'Revalidation not enabled' }, { status: 400 });
     }

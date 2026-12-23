@@ -4,6 +4,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useState, useRef } from 'react';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
 import {
   NEWSLETTER_ACCEPTED_MESSAGE,
   NEWSLETTER_FAILURE_MESSAGE,
@@ -236,17 +237,23 @@ export default function Footer() {
               </div>
 
               <div className="flex justify-center">
-                <Turnstile
-                  ref={turnstileRef}
-                  siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
-                  onSuccess={handleTurnstileSuccess}
-                  onError={handleTurnstileError}
-                  onExpire={handleTurnstileError}
-                  options={{
-                    theme: 'dark',
-                    size: 'compact'
-                  }}
-                />
+                {getClientTurnstileSiteKey() ? (
+                  <Turnstile
+                    ref={turnstileRef}
+                    siteKey={getClientTurnstileSiteKey()}
+                    onSuccess={handleTurnstileSuccess}
+                    onError={handleTurnstileError}
+                    onExpire={handleTurnstileError}
+                    options={{
+                      theme: 'dark',
+                      size: 'compact'
+                    }}
+                  />
+                ) : (
+                  <p className="text-xs text-amber-300 text-center" role="alert">
+                    Security verification is unavailable in this environment.
+                  </p>
+                )}
               </div>
               <button
                 type="submit"

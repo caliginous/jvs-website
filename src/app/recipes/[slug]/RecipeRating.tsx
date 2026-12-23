@@ -3,8 +3,8 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Turnstile, type TurnstileInstance } from '@marsidev/react-turnstile';
 import { formatPublicResult, type RatingSummary } from '@/lib/recipes/ratingDisplay';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
 
-const TURNSTILE_SITE_KEY = '0x4AAAAAAB3p-V-5tOja4wWN';
 const SAVE_ERROR = "Couldn't save your rating. Please try again.";
 const WIDGET_ERROR = "Couldn't load the rating check. Please try again.";
 const RELOAD_OFFER = 'Reload to try again';
@@ -79,14 +79,20 @@ function RecipeRatingControl({ recipeId }: { recipeId: string }) {
     setAnnouncement(WIDGET_ERROR);
   }, []);
 
+  const turnstileSiteKey = getClientTurnstileSiteKey();
+
   useEffect(() => {
+    if (!turnstileSiteKey) {
+      markWidgetFailed();
+      return;
+    }
     if (status !== 'ready' || widgetReady || widgetFailed) return;
     const timer = window.setTimeout(() => {
       setWidgetTimedOut(true);
       setAnnouncement(RELOAD_OFFER);
     }, WIDGET_READY_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [status, widgetReady, widgetFailed]);
+  }, [turnstileSiteKey, status, widgetReady, widgetFailed, markWidgetFailed]);
 
   useEffect(() => {
     let active = true;
@@ -250,18 +256,20 @@ function RecipeRatingControl({ recipeId }: { recipeId: string }) {
       <p className="sr-only" role="status" aria-live="polite">
         {announcement}
       </p>
-      <Turnstile
-        ref={turnstileRef}
-        siteKey={TURNSTILE_SITE_KEY}
-        onWidgetLoad={markWidgetReady}
-        onUnsupported={markWidgetFailed}
-        scriptOptions={{ onError: markWidgetFailed }}
-        options={{
-          theme: 'light',
-          execution: 'execute',
-          appearance: 'interaction-only',
-        }}
-      />
+      {turnstileSiteKey ? (
+        <Turnstile
+          ref={turnstileRef}
+          siteKey={turnstileSiteKey}
+          onWidgetLoad={markWidgetReady}
+          onUnsupported={markWidgetFailed}
+          scriptOptions={{ onError: markWidgetFailed }}
+          options={{
+            theme: 'light',
+            execution: 'execute',
+            appearance: 'interaction-only',
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
 import {
   NEWSLETTER_ACCEPTED_MESSAGE,
   NEWSLETTER_FAILURE_MESSAGE,
@@ -316,17 +317,23 @@ export default function SubscribePage() {
             </div>
 
             <div className="flex justify-center">
-              <Turnstile
-                ref={turnstileRef}
-                siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
-                onSuccess={handleTurnstileSuccess}
-                onError={handleTurnstileError}
-                onExpire={handleTurnstileError}
-                options={{
-                  theme: 'light',
-                  size: 'normal'
-                }}
-              />
+              {getClientTurnstileSiteKey() ? (
+                <Turnstile
+                  ref={turnstileRef}
+                  siteKey={getClientTurnstileSiteKey()}
+                  onSuccess={handleTurnstileSuccess}
+                  onError={handleTurnstileError}
+                  onExpire={handleTurnstileError}
+                  options={{
+                    theme: 'light',
+                    size: 'normal'
+                  }}
+                />
+              ) : (
+                <p className="text-sm text-amber-700" role="alert">
+                  Security verification is unavailable in this environment.
+                </p>
+              )}
             </div>
 
             <button

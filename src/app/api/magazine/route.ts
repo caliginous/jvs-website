@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getSanityApiToken } from '@/lib/envPolicy';
 
 export const runtime = 'edge';
 
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const token = process.env.SANITY_API_TOKEN;
+    const token = getSanityApiToken();
     const client = createClient({ projectId, dataset, apiVersion: '2024-01-01', useCdn: !token, token, perspective: 'published' as any });
     const normalized = id.replace('-online-', '-');
     const query = `*[_type == "magazineIssue" && (

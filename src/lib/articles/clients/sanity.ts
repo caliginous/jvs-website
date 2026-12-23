@@ -1,16 +1,18 @@
 import { createClient } from '@sanity/client';
 import { unstable_cache } from 'next/cache';
+import { getSanityApiToken, isPreviewOrRestrictedEnvironment } from '@/lib/envPolicy';
 
 // Sanity client configuration
+const sanityToken = getSanityApiToken();
 const sanityConfig = {
   projectId: process.env.NEXT_PUBLIC_SANITY_PROJECT_ID || process.env.SANITY_PROJECT_ID || 'lyq4b3pa',
   dataset: process.env.NEXT_PUBLIC_SANITY_DATASET || process.env.SANITY_DATASET || 'production',
   apiVersion: process.env.NEXT_PUBLIC_SANITY_API_VERSION || '2024-01-01',
-  useCdn: false, // We want fresh data for articles
+  useCdn: isPreviewOrRestrictedEnvironment() && !sanityToken, // Keep fresh reads in prod; public CDN in tokenless preview
   // Authenticated queries otherwise include drafts. A draft and its published
   // document would both match and show up as two articles.
   perspective: 'published' as const,
-  token: process.env.SANITY_API_TOKEN,
+  token: sanityToken,
 };
 
 const sanityClient = createClient(sanityConfig);

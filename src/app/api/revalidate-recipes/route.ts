@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag, revalidatePath } from 'next/cache';
+import { isRevalidationAllowed } from '@/lib/envPolicy';
 import { timingSafeEqualStrings } from '@/lib/timingSafe';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: NextRequest) {
   try {
+    if (!isRevalidationAllowed()) {
+      return NextResponse.json({ error: 'Revalidation disabled in preview' }, { status: 503 });
+    }
     const expectedSecret = process.env.REVALIDATE_RECIPES_SECRET;
     if (!expectedSecret) {
       console.error('REVALIDATE_RECIPES_SECRET is not configured');

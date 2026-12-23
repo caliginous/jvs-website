@@ -1,3 +1,4 @@
+import { isMailgunAllowed } from './envPolicy'
 import { logOperationalEvent } from './safeLog'
 
 export interface EmailData {
@@ -85,6 +86,15 @@ export async function sendEmailViaMailgun(
   }
   const safeFromName = stripCrLf(emailData.from || 'Contact Form').slice(0, 100)
   const safeSubject = stripCrLf(emailData.subject || '(no subject)').slice(0, 200)
+
+  if (!isMailgunAllowed()) {
+    logOperationalEvent({ route, operation: 'mailgun_config', outcome: 'misconfigured', requestId })
+    return {
+      success: false,
+      outcome: 'misconfigured',
+      error: 'Email service disabled in this environment',
+    }
+  }
 
   let mailgunApiKey: string | null = null
   if (env?.JVS_SECRETS) {

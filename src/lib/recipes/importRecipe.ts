@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import OpenAI from 'openai'
+import { isOpenAiAllowed } from '@/lib/envPolicy'
 
 const MAX_PASTED_CHARS = 20_000
 const MAX_PAGE_CHARS = 500_000
@@ -601,6 +602,9 @@ export async function importRecipe(input: {
 }
 
 async function completeRecipeExtraction(text: string): Promise<string> {
+  if (!isOpenAiAllowed()) {
+    throw new RecipeImportError('AI recipe parsing is disabled in this environment', 503)
+  }
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey) throw new RecipeImportError('Recipe parser is not configured', 500)
 
