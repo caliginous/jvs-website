@@ -1,46 +1,87 @@
-# Backup files
-*.zip
-jvs-vercel-tessera-backup-*.zip
-tessera-*.zip
-
-# Node modules
-node_modules/
-
-# Build cache
-.next/cache/
-.next/server/
-
-# Sanity setup
-sanity-setup/
-
-# Logs
-logs/
-*.log
-
-# Environment files
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# IDE files
+# Version control & editor tooling
+.git
+.github/
+.cursor/
 .vscode/
 .idea/
 
-# Test files
+# Dependencies & build outputs
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+.vercel/
+.wrangler/
+
+# Environment files & secrets
+.env
+.env*
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.temp
+*.log
+logs/
+
+# Backups, exports, and nested/unrelated repositories
+DB_backup/
+tessera-main/
+jvs-vercel/
+sanity-setup/
+workers/
+database/
+instructions/
+*.sql
+*.zip
+*.tar
+*.tar.gz
+*.gz
+*.bak
+*.docx
+*.doc
+*.csv
+*.backup
+
+# Block historical/root XML exports while preserving app XML assets
+*.xml
+!public/**/*.xml
+!src/**/*.xml
+
+# Development screenshots (do NOT blanket-exclude public/**/*.png)
+/*.png
+screenshots/
+test-screenshots/
+
+# Local development documents & root PDFs/notes
+/*.md
+/*.pdf
+/*.txt
+JVS-*
+
+# Tests, coverage, and Playwright artifacts
 tests/
 __tests__/
 *.test.*
 *.spec.*
-
-# Coverage reports
 coverage/
 .nyc_output/
+test-results/
+playwright-report/
+playwright*.config.*
 
-# Temporary files
-*.tmp
-*.temp
+# Root maintenance / one-off scripts not needed at build time
+check-neon-backups.js
+delete-all-events.js
+list-database-data.ts
+restore-events-from-csv.ts
+build-and-deploy.js
+get-zone-id.js
+purge-cache.js
+test-*.js
+test-*.sh
+email-service.js
+openapi-spec.yaml
+_routes.json
+scripts/
