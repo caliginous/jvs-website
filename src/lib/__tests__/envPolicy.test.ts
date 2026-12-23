@@ -1,6 +1,8 @@
 /**
  * @jest-environment node
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   getDeploymentEnvironment,
   getResolvedDatabaseUrl,
@@ -46,15 +48,23 @@ jest.mock('@sanity/client', () => ({
 }))
 
 const ENV_KEYS = [
+  'VERCEL',
   'VERCEL_ENV',
   'NEXT_PUBLIC_VERCEL_ENV',
+  'JVS_BUILD_VERCEL_ENV',
+  'JVS_BUILD_IS_HOSTED',
   'POSTGRES_URL',
   'DATABASE_URL',
   'POSTGRES_URL_NON_POOLING',
   'POSTGRES_PRISMA_URL',
   'POSTGRES_URL_NO_SSL',
+  'PGHOST',
+  'PGHOST_UNPOOLED',
+  'POSTGRES_HOST',
+  'NEON_HOST',
   'PREVIEW_DATABASE_URL',
   'PREVIEW_POSTGRES_URL',
+  'PREVIEW_ALLOWED_DATABASE_HOSTS',
   'MAILGUN_API_KEY',
   'MAILCHIMP_API_KEY',
   'MAILCHIMP_SERVER_PREFIX',
@@ -258,10 +268,11 @@ describe('central environment policy & preview isolation', () => {
     beforeEach(() => {
       process.env.VERCEL_ENV = 'preview'
       process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview'
-      process.env.POSTGRES_URL = 'postgresql://prod.example/jvs_prod'
+      process.env.POSTGRES_URL = 'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require'
       process.env.SANITY_API_TOKEN = 'prod-sanity-synthetic'
       process.env.TURNSTILE_SECRET_KEY = 'prod-ts-synthetic'
-      process.env.PREVIEW_DATABASE_URL = 'postgresql://preview.example/jvs_preview'
+      process.env.PREVIEW_DATABASE_URL = 'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require'
+      process.env.PREVIEW_ALLOWED_DATABASE_HOSTS = 'ep-preview-999-pooler.eu-west-2.aws.neon.tech'
       process.env.PREVIEW_SANITY_READ_TOKEN = 'preview-read-token-synthetic'
       process.env.PREVIEW_TURNSTILE_SECRET_KEY = 'preview-ts-secret-synthetic'
       process.env.NEXT_PUBLIC_PREVIEW_TURNSTILE_SITE_KEY = 'preview-site-key-synthetic'
@@ -271,7 +282,8 @@ describe('central environment policy & preview isolation', () => {
       expect(getResolvedDatabaseUrl()).toEqual({
         allowed: true,
         source: 'preview',
-        connectionString: 'postgresql://preview.example/jvs_preview',
+        connectionString:
+          'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require',
       })
       expect(getSanityApiToken()).toBe('preview-read-token-synthetic')
       expect(getTurnstileSecretKey()).toBe('preview-ts-secret-synthetic')
@@ -284,7 +296,74 @@ describe('central environment policy & preview isolation', () => {
       expect(isRevalidationAllowed()).toBe(false)
     })
 
-    it('rejects preview credentials that equal inherited production credentials', () => {
+    it('rejects all equivalent production database URL aliases and non-allowlisted endpoints (P010A-01)', () => {
+      const prodAliases = [
+        // Exact match
+        process.env.POSTGRES_URL as string,
+        // Additional query parameter
+        'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require&application_name=preview',
+        // Reordered query parameters
+        'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?application_name=x&sslmode=require',
+        // postgres vs postgresql protocol spelling
+        'postgres://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require',
+        // Explicit default port
+        'postgres://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech:5432/jvs_prod?sslmode=require',
+        // Uppercase hostname
+        'postgres://prod-user:pw@EP-PROD-123-POOLER.EU-WEST-2.AWS.NEON.TECH/jvs_prod?sslmode=require',
+        // Different username and password
+        'postgres://other:secret@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require',
+        // Encoded database name
+        'postgres://other:secret@ep-prod-123-pooler.eu-west-2.aws.neon.tech/%6avs_prod?sslmode=require',
+      ]
+
+      // Even if someone mistakenly allowlisted the prod endpoint, prod match wins.
+      process.env.PREVIEW_ALLOWED_DATABASE_HOSTS =
+        'ep-prod-123-pooler.eu-west-2.aws.neon.tech,ep-preview-999-pooler.eu-west-2.aws.neon.tech'
+
+      for (const candidate of prodAliases) {
+        process.env.PREVIEW_DATABASE_URL = candidate
+        expect(getResolvedDatabaseUrl()).toEqual({
+          allowed: false,
+          reason: 'preview_database_matches_production',
+        })
+      }
+
+      // Direct Neon endpoint alias (non-pooled) is rejected as unsupported by createPool.
+      process.env.PREVIEW_DATABASE_URL =
+        'postgres://prod-user:pw@ep-prod-123.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require'
+      expect(getResolvedDatabaseUrl()).toEqual({
+        allowed: false,
+        reason: 'unsupported_preview_database_url',
+      })
+
+      // Inherited PGHOST matches preview host even when POSTGRES_URL is absent.
+      delete process.env.POSTGRES_URL
+      process.env.PGHOST = 'ep-preview-999.eu-west-2.aws.neon.tech'
+      process.env.PREVIEW_DATABASE_URL =
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require'
+      expect(getResolvedDatabaseUrl()).toEqual({
+        allowed: false,
+        reason: 'preview_database_matches_production',
+      })
+
+      // Missing allowlist fails closed even when no production DB env vars are present.
+      delete process.env.PGHOST
+      delete process.env.PREVIEW_ALLOWED_DATABASE_HOSTS
+      expect(getResolvedDatabaseUrl()).toEqual({
+        allowed: false,
+        reason: 'preview_database_not_allowlisted',
+      })
+
+      // Malformed allowlist entry fails closed.
+      process.env.PREVIEW_ALLOWED_DATABASE_HOSTS =
+        'postgresql://ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview'
+      expect(getResolvedDatabaseUrl()).toEqual({
+        allowed: false,
+        reason: 'preview_database_not_allowlisted',
+      })
+    })
+
+    it('rejects preview credentials that equal inherited production credentials including configured Turnstile site key (P010A-04)', () => {
       process.env.PREVIEW_DATABASE_URL = process.env.POSTGRES_URL
       process.env.PREVIEW_SANITY_READ_TOKEN = process.env.SANITY_API_TOKEN
       process.env.PREVIEW_TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY
@@ -297,6 +376,52 @@ describe('central environment policy & preview isolation', () => {
       expect(getSanityApiToken()).toBeUndefined()
       expect(getTurnstileSecretKey()).toBeNull()
       expect(getClientTurnstileSiteKey()).toBe('')
+
+      process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY = 'synthetic-configured-prod-site'
+      process.env.NEXT_PUBLIC_PREVIEW_TURNSTILE_SITE_KEY = 'synthetic-configured-prod-site'
+      expect(getClientTurnstileSiteKey()).toBe('')
+    })
+  })
+
+  describe('P010A-02 Build-time vs runtime deployment matrix', () => {
+    const cases: Array<{
+      label: string
+      build?: string
+      buildHosted?: string
+      runtime?: string
+      runtimeHosted?: string
+      expected: string
+      restricted: boolean
+    }> = [
+      { label: 'preview | preview', build: 'preview', runtime: 'preview', expected: 'preview', restricted: true },
+      { label: 'preview | production', build: 'preview', runtime: 'production', expected: 'preview', restricted: true },
+      { label: 'preview | missing', build: 'preview', expected: 'preview', restricted: true },
+      { label: 'preview | unknown', build: 'preview', runtime: 'staging', expected: 'unknown', restricted: true },
+      { label: 'production | preview', build: 'production', runtime: 'preview', expected: 'preview', restricted: true },
+      { label: 'production | production', build: 'production', runtime: 'production', expected: 'production', restricted: false },
+      { label: 'production | contradictory', build: 'production', runtime: 'development', expected: 'unknown', restricted: true },
+      { label: 'hosted unknown | missing', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'genuine local | local', expected: 'local', restricted: false },
+    ]
+
+    it.each(cases)('$label', ({ build, buildHosted, runtime, runtimeHosted, expected, restricted }) => {
+      if (build) process.env.JVS_BUILD_VERCEL_ENV = build
+      if (buildHosted) process.env.JVS_BUILD_IS_HOSTED = buildHosted
+      if (runtime) {
+        process.env.VERCEL_ENV = runtime
+        process.env.NEXT_PUBLIC_VERCEL_ENV = runtime
+      }
+      if (runtimeHosted) process.env.VERCEL = runtimeHosted
+
+      expect(getDeploymentEnvironment()).toBe(expected)
+      expect(isPreviewOrRestrictedEnvironment()).toBe(restricted)
+      expect(isMailgunAllowed()).toBe(!restricted)
+      expect(isMailchimpAllowed()).toBe(!restricted)
+      expect(isOpenAiAllowed()).toBe(!restricted)
+      expect(isSanityMutationAllowed()).toBe(!restricted)
+      expect(isRevalidationAllowed()).toBe(!restricted)
+      expect(shouldSuppressAnalytics()).toBe(restricted)
+      expect(shouldBlockIndexing()).toBe(restricted)
     })
   })
 
@@ -348,12 +473,28 @@ describe('central environment policy & preview isolation', () => {
         reason: 'invalid_preview_database_url',
       })
 
-      process.env.PREVIEW_DATABASE_URL = 'postgresql://a.example/db'
-      process.env.PREVIEW_POSTGRES_URL = 'postgresql://b.example/db'
+      process.env.PREVIEW_DATABASE_URL = 'postgresql://a-pooler.neon.tech/db'
+      process.env.PREVIEW_POSTGRES_URL = 'postgresql://b-pooler.neon.tech/db'
       expect(getResolvedDatabaseUrl()).toEqual({
         allowed: false,
         reason: 'contradictory_preview_database_config',
       })
+    })
+
+    it('ensures all six Turnstile UI integrations use the shared site-key policy (P010A-04)', () => {
+      const components = [
+        'src/app/contact/page.tsx',
+        'src/app/contactzoe/page.tsx',
+        'src/app/venue-hire/page.tsx',
+        'src/app/subscribe/page.tsx',
+        'src/components/Footer.tsx',
+        'src/app/recipes/[slug]/RecipeRating.tsx',
+      ]
+      for (const rel of components) {
+        const content = fs.readFileSync(path.join(process.cwd(), rel), 'utf8')
+        expect(content).toContain('getClientTurnstileSiteKey')
+        expect(content).not.toContain(PRODUCTION_TURNSTILE_SITE_KEY)
+      }
     })
   })
 })

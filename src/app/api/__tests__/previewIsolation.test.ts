@@ -7,10 +7,22 @@ const mockDefaultSql = jest.fn()
 const mockDefaultConnect = jest.fn()
 const mockPoolSql = jest.fn()
 const mockPoolConnect = jest.fn()
-const mockCreatePool = jest.fn(() => ({
-  sql: mockPoolSql,
-  connect: mockPoolConnect,
-}))
+const mockPoolInstance = {
+  connectionString: 'pool-receiver-check',
+  sql: function (this: unknown, ...args: unknown[]) {
+    if (this !== mockPoolInstance) {
+      throw new TypeError("Cannot read properties of undefined (reading 'connectionString')")
+    }
+    return mockPoolSql(...args)
+  },
+  connect: function (this: unknown, ...args: unknown[]) {
+    if (this !== mockPoolInstance) {
+      throw new TypeError('Pool receiver lost on connect()')
+    }
+    return mockPoolConnect(...args)
+  },
+}
+const mockCreatePool = jest.fn(() => mockPoolInstance)
 
 jest.mock('@vercel/postgres', () => ({
   sql: (...args: unknown[]) => mockDefaultSql(...args),
@@ -41,13 +53,17 @@ jest.mock('node:dns/promises', () => ({
   lookup: jest.fn(),
 }))
 
+const mockRevalidatePath = jest.fn()
+const mockRevalidateTag = jest.fn()
+
 jest.mock('next/cache', () => ({
-  revalidatePath: jest.fn(),
-  revalidateTag: jest.fn(),
+  revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
+  revalidateTag: (...args: unknown[]) => mockRevalidateTag(...args),
   unstable_cache: (fn: unknown) => fn,
 }))
 
 import { lookup } from 'node:dns/promises'
+import { resetPreviewPoolCacheForTests } from '@/lib/postgresClient'
 import { DatabaseUnavailableError, readRecipeRating, writeRecipeRating } from '@/lib/recipes/ratingStore'
 import { GET as getArticleBySlug } from '@/app/api/articles/[slug]/route'
 import { POST as postContact } from '@/app/api/contact/route'
@@ -55,6 +71,7 @@ import { POST as postContactZoe } from '@/app/api/contact-zoe/route'
 import { POST as postVenueHire } from '@/app/api/venue-hire/route'
 import { POST as postNewsletter } from '@/app/api/newsletter/route'
 import { POST as postTicketPurchase } from '@/app/api/newsletter/ticket-purchase/route'
+import { POST as postRevalidateArticles } from '@/app/api/revalidate-articles/route'
 import { POST as postRevalidateEvents } from '@/app/api/revalidate-events/route'
 import { POST as postRevalidateRecipes } from '@/app/api/revalidate-recipes/route'
 import { POST as postRevalidateMagazines } from '@/app/api/revalidate-magazines/route'
@@ -67,11 +84,15 @@ import {
 } from '@/lib/recipes/clients/sanity'
 
 const ENV_KEYS = [
+  'VERCEL',
   'VERCEL_ENV',
   'NEXT_PUBLIC_VERCEL_ENV',
+  'JVS_BUILD_VERCEL_ENV',
+  'JVS_BUILD_IS_HOSTED',
   'POSTGRES_URL',
   'DATABASE_URL',
   'PREVIEW_DATABASE_URL',
+  'PREVIEW_ALLOWED_DATABASE_HOSTS',
   'MAILGUN_API_KEY',
   'MAILCHIMP_API_KEY',
   'MAILCHIMP_SERVER_PREFIX',
@@ -82,6 +103,7 @@ const ENV_KEYS = [
   'TURNSTILE_SECRET_KEY',
   'PREVIEW_TURNSTILE_SECRET_KEY',
   'REVALIDATION_SECRET',
+  'REVALIDATE_ARTICLES_SECRET',
   'REVALIDATE_RECIPES_SECRET',
   'REVALIDATE_MAGAZINES_SECRET',
   'REVALIDATE_STATIC_SECRET',
@@ -97,8 +119,9 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
       delete process.env[key]
     }
     process.env.VERCEL_ENV = 'preview'
-    process.env.POSTGRES_URL = 'postgresql://prod.example/jvs_prod'
-    process.env.DATABASE_URL = 'postgresql://prod.example/jvs_prod'
+    process.env.POSTGRES_URL =
+      'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require'
+    process.env.DATABASE_URL = process.env.POSTGRES_URL
     process.env.MAILGUN_API_KEY = 'prod-mg-synthetic'
     process.env.MAILCHIMP_API_KEY = 'prod-mc-synthetic'
     process.env.MAILCHIMP_SERVER_PREFIX = 'us4'
@@ -108,10 +131,14 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
     process.env.SANITY_API_TOKEN = 'prod-sanity-synthetic'
     process.env.TURNSTILE_SECRET_KEY = 'prod-ts-synthetic'
     process.env.REVALIDATION_SECRET = 'prod-reval-synthetic'
+    process.env.REVALIDATE_ARTICLES_SECRET = 'prod-articles-reval-synthetic'
     process.env.REVALIDATE_RECIPES_SECRET = 'prod-recipes-reval-synthetic'
     process.env.REVALIDATE_MAGAZINES_SECRET = 'prod-mag-reval-synthetic'
     process.env.REVALIDATE_STATIC_SECRET = 'prod-static-reval-synthetic'
 
+    resetPreviewPoolCacheForTests()
+    mockRevalidatePath.mockReset()
+    mockRevalidateTag.mockReset()
     mockDefaultSql.mockReset()
     mockDefaultConnect.mockReset()
     mockPoolSql.mockReset()
@@ -144,17 +171,72 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
     expect(mockCreatePool).not.toHaveBeenCalled()
   })
 
-  it('routes preview recipe ratings exclusively to the explicit isolated PREVIEW_DATABASE_URL pool', async () => {
-    process.env.PREVIEW_DATABASE_URL = 'postgresql://preview.example/jvs_preview'
+  it('routes preview recipe ratings and article reads exclusively to the explicit allowlisted pooled PREVIEW_DATABASE_URL while preserving receiver', async () => {
+    const previewUrl =
+      'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require'
+    process.env.PREVIEW_DATABASE_URL = previewUrl
+    process.env.PREVIEW_ALLOWED_DATABASE_HOSTS = 'ep-preview-999-pooler.eu-west-2.aws.neon.tech'
     mockPoolSql.mockResolvedValue({ rows: [{ count: 1, average: 5, mine: 5 }] })
 
     const summary = await readRecipeRating('recipe-1', 'voter-1')
     expect(summary).toEqual({ average: 5, count: 1, mine: 5 })
-    expect(mockCreatePool).toHaveBeenCalledWith({
-      connectionString: 'postgresql://preview.example/jvs_preview',
-    })
+    expect(mockCreatePool).toHaveBeenCalledWith({ connectionString: previewUrl })
     expect(mockDefaultSql).not.toHaveBeenCalled()
     expect(mockDefaultConnect).not.toHaveBeenCalled()
+
+    mockPoolSql.mockResolvedValueOnce({
+      rows: [{ id: 1, title: 'Preview Article', slug: 'hello' }],
+    })
+    const articleRes = await getArticleBySlug(new Request('https://preview.example/api/articles/hello'), {
+      params: { slug: 'hello' },
+    })
+    expect(articleRes.status).toBe(200)
+    expect(mockDefaultSql).not.toHaveBeenCalled()
+
+    const clientSql = jest.fn(async (strings: TemplateStringsArray) => {
+      const text = strings.join(' ')
+      if (text.includes('SELECT')) return { rows: [{ count: 2, average: 4.5, mine: 4 }] }
+      return { rows: [] }
+    })
+    const release = jest.fn()
+    mockPoolConnect.mockResolvedValueOnce({ sql: clientSql, release })
+    const written = await writeRecipeRating('recipe-1', 'voter-2', 4)
+    expect(written).toEqual({ average: 4.5, count: 2, mine: 4 })
+    const statements = clientSql.mock.calls.map((c) => c[0].join(' '))
+    expect(statements.some((s) => s.includes('BEGIN'))).toBe(true)
+    expect(statements.some((s) => s.includes('COMMIT'))).toBe(true)
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks equivalent production database URL aliases across readRecipeRating, writeRecipeRating, and /api/articles/[slug] (P010A-01)', async () => {
+    process.env.PREVIEW_ALLOWED_DATABASE_HOSTS =
+      'ep-prod-123-pooler.eu-west-2.aws.neon.tech,ep-preview-999-pooler.eu-west-2.aws.neon.tech'
+
+    const blockedUrls = [
+      'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require&application_name=sneaky',
+      'postgres://other:secret@EP-PROD-123-POOLER.EU-WEST-2.AWS.NEON.TECH:5432/%6avs_prod?sslmode=require',
+      'postgres://prod-user:pw@ep-prod-123.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require',
+    ]
+
+    for (const candidate of blockedUrls) {
+      process.env.PREVIEW_DATABASE_URL = candidate
+      await expect(readRecipeRating('recipe-1', 'voter-1')).rejects.toBeInstanceOf(
+        DatabaseUnavailableError,
+      )
+      await expect(writeRecipeRating('recipe-1', 'voter-1', 5)).rejects.toBeInstanceOf(
+        DatabaseUnavailableError,
+      )
+      const res = await getArticleBySlug(new Request('https://preview.example/api/articles/hello'), {
+        params: { slug: 'hello' },
+      })
+      expect(res.status).toBe(503)
+    }
+
+    expect(mockCreatePool).not.toHaveBeenCalled()
+    expect(mockDefaultSql).not.toHaveBeenCalled()
+    expect(mockDefaultConnect).not.toHaveBeenCalled()
+    expect(mockPoolSql).not.toHaveBeenCalled()
+    expect(mockPoolConnect).not.toHaveBeenCalled()
   })
 
   it('blocks /api/articles/[slug] before touching Postgres in preview', async () => {
@@ -260,6 +342,18 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
     )
     expect(ticketRes.status).toBe(503)
 
+    const artRes = await postRevalidateArticles(
+      new NextRequest('https://preview.example/api/revalidate-articles', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer prod-articles-reval-synthetic',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ slug: 'test-article' }),
+      }),
+    )
+    expect(artRes.status).toBe(503)
+
     const evRes = await postRevalidateEvents(
       new NextRequest('https://preview.example/api/revalidate-events', {
         method: 'POST',
@@ -292,6 +386,8 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
     )
     expect(staticRes.status).toBe(503)
 
+    expect(mockRevalidatePath).not.toHaveBeenCalled()
+    expect(mockRevalidateTag).not.toHaveBeenCalled()
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
