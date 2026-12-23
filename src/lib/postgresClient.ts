@@ -7,7 +7,7 @@ import {
   type VercelPool,
   type VercelPoolClient,
 } from '@vercel/postgres'
-import { getResolvedDatabaseUrl } from './envPolicy'
+import { getResolvedDatabaseUrl, type CanonicalPreviewPoolConfig } from './envPolicy'
 
 type SqlPrimitive = string | number | boolean | undefined | null
 
@@ -18,20 +18,29 @@ export class DatabaseUnavailableError extends Error {
   }
 }
 
-let cachedPreviewPool: { url: string; pool: VercelPool } | null = null
+let cachedPreviewPool: { key: string; pool: VercelPool } | null = null
 
-function resolvePreviewPool(connectionString: string): VercelPool {
-  if (cachedPreviewPool?.url === connectionString) {
+function resolvePreviewPool(config: CanonicalPreviewPoolConfig): VercelPool {
+  if (cachedPreviewPool?.key === config.connectionString) {
     return cachedPreviewPool.pool
   }
   let pool: VercelPool
   try {
-    pool = createPool({ connectionString })
+    // Pass both the freshly rebuilt canonical connectionString and explicit
+    // connection fields so neither neon() nor Pool can inherit ambient PG* env vars.
+    pool = createPool({
+      connectionString: config.connectionString,
+      host: config.host,
+      port: config.port,
+      database: config.database,
+      user: config.user,
+      password: config.password,
+    } as Parameters<typeof createPool>[0])
   } catch {
     // Do not leak raw driver errors that may include connection strings.
     throw new DatabaseUnavailableError('unsupported_preview_database_url')
   }
-  cachedPreviewPool = { url: connectionString, pool }
+  cachedPreviewPool = { key: config.connectionString, pool }
   return pool
 }
 
@@ -52,7 +61,7 @@ export async function executePostgresSql<T extends QueryResultRow = QueryResultR
     throw new DatabaseUnavailableError(resolution.reason)
   }
   if (resolution.source === 'preview') {
-    const pool = resolvePreviewPool(resolution.connectionString)
+    const pool = resolvePreviewPool(resolution.poolConfig)
     return await pool.sql<T>(strings, ...values)
   }
   return await sql<T>(strings, ...values)
@@ -64,7 +73,7 @@ export async function connectPostgresClient(): Promise<VercelPoolClient> {
     throw new DatabaseUnavailableError(resolution.reason)
   }
   if (resolution.source === 'preview') {
-    const pool = resolvePreviewPool(resolution.connectionString)
+    const pool = resolvePreviewPool(resolution.poolConfig)
     return await pool.connect()
   }
   return await db.connect()

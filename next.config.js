@@ -12,9 +12,11 @@ function resolveBuildVercelEnv() {
   if (serverEnv && !known.has(serverEnv)) return 'unknown';
   if (publicEnv && !known.has(publicEnv)) return 'unknown';
   if (serverEnv && publicEnv && serverEnv !== publicEnv) return 'unknown';
-  const resolved = serverEnv || publicEnv || '';
-  if (!resolved && process.env.VERCEL === '1') return 'unknown';
-  return resolved;
+  if (serverEnv) return serverEnv;
+  // Never promote a hosted build to production solely from NEXT_PUBLIC_VERCEL_ENV.
+  if (process.env.VERCEL === '1') return 'unknown';
+  if (publicEnv === 'preview') return 'preview';
+  return '';
 }
 
 const resolvedBuildVercelEnv = resolveBuildVercelEnv();

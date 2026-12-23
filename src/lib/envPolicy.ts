@@ -1,8 +1,10 @@
 /**
  * Central, server-controlled deployment environment policy.
  *
- * Combines immutable compile-time build identity (substituted by Next.js via
- * `next.config.js` `env`) with runtime deployment identity. Client-supplied
+ * Keeps immutable compile-time build identity (substituted by Next.js via
+ * `next.config.js` `env`) strictly separate from authoritative server runtime
+ * identity (`VERCEL_ENV` / `VERCEL`). `NEXT_PUBLIC_VERCEL_ENV` may only tighten
+ * restrictions and can never grant production permissions. Client-supplied
  * headers, cookies, query parameters, and request body fields are never consulted.
  */
 
@@ -32,6 +34,10 @@ const PROD_DB_HOST_ENV_KEYS = [
   'NEON_HOST',
 ] as const
 
+const ALLOWED_SSLMODES = new Set(['require', 'verify-full', 'verify-ca'])
+
+const ALLOWED_PREVIEW_QUERY_PARAMS = new Set(['sslmode', 'connect_timeout'])
+
 const CLOUDFLARE_TEST_SECRET_KEYS = new Set([
   '1x0000000000000000000000000000000AA',
   '2x0000000000000000000000000000000AA',
@@ -49,18 +55,10 @@ function readRaw(name: string): string {
   return (process.env[name] || '').trim()
 }
 
-function resolveRuntimeTier(): KnownTier | '' | 'unknown' {
-  // Direct static accesses keep Next.js/bundler env handling explicit.
-  const vercelEnv = normalizeTier(process.env.VERCEL_ENV)
-  const publicVercelEnv = normalizeTier(process.env.NEXT_PUBLIC_VERCEL_ENV)
-
-  if (vercelEnv === 'unknown' || publicVercelEnv === 'unknown') {
-    return 'unknown'
-  }
-  if (vercelEnv && publicVercelEnv && vercelEnv !== publicVercelEnv) {
-    return 'unknown'
-  }
-  return vercelEnv || publicVercelEnv
+function readRuntimeServerEnv(name: 'VERCEL_ENV' | 'VERCEL' | 'NEXT_PUBLIC_VERCEL_ENV'): string | undefined {
+  // Dynamic bracket access ensures Next.js DefinePlugin does not substitute
+  // runtime server environment lookups with build-time constants.
+  return process.env[name]
 }
 
 export function getDeploymentEnvironment(): DeploymentEnvironment {
@@ -68,35 +66,53 @@ export function getDeploymentEnvironment(): DeploymentEnvironment {
   // so preview-built artefacts retain their identity regardless of runtime env.
   const buildTier = normalizeTier(process.env.JVS_BUILD_VERCEL_ENV)
   const buildIsHosted = process.env.JVS_BUILD_IS_HOSTED === '1'
-  const runtimeIsHosted = process.env.VERCEL === '1'
+  const runtimeIsHosted = (readRuntimeServerEnv('VERCEL') || '').trim() === '1'
   const isHosted = buildIsHosted || runtimeIsHosted
-  const runtimeTier = resolveRuntimeTier()
 
-  if (buildTier === 'unknown' || runtimeTier === 'unknown') {
+  const runtimeServerTier = normalizeTier(readRuntimeServerEnv('VERCEL_ENV'))
+  const runtimePublicTier = normalizeTier(readRuntimeServerEnv('NEXT_PUBLIC_VERCEL_ENV'))
+
+  if (
+    buildTier === 'unknown' ||
+    runtimeServerTier === 'unknown' ||
+    runtimePublicTier === 'unknown'
+  ) {
     return 'unknown'
   }
-  if (buildTier === 'preview' || runtimeTier === 'preview') {
+  // Contradictory runtime server/public envs always fail closed to 'unknown'.
+  if (runtimeServerTier && runtimePublicTier && runtimeServerTier !== runtimePublicTier) {
+    return 'unknown'
+  }
+  if (
+    buildTier === 'preview' ||
+    runtimeServerTier === 'preview' ||
+    runtimePublicTier === 'preview'
+  ) {
     return 'preview'
   }
+
   if (buildTier === 'production') {
-    if (runtimeTier === 'development') return 'unknown'
+    if (isHosted) {
+      // Hosted production builds require explicit positive server runtime identification.
+      return runtimeServerTier === 'production' ? 'production' : 'unknown'
+    }
+    if (runtimeServerTier === 'development') return 'unknown'
     return 'production'
   }
+
   if (buildTier === 'development') {
-    if (runtimeTier === 'production') return 'unknown'
+    if (runtimeServerTier === 'production') return 'unknown'
     return 'development'
   }
 
-  // No build-time tier was recorded.
+  // No authoritative build-time tier was recorded.
   if (isHosted) {
-    if (runtimeTier === 'production' || runtimeTier === 'development') {
-      return runtimeTier
-    }
+    // Never grant production solely from NEXT_PUBLIC_VERCEL_ENV or missing runtime VERCEL_ENV.
     return 'unknown'
   }
 
-  if (runtimeTier === 'production' || runtimeTier === 'development') {
-    return runtimeTier
+  if (runtimeServerTier === 'production' || runtimeServerTier === 'development') {
+    return runtimeServerTier
   }
   return 'local'
 }
@@ -126,6 +142,15 @@ export interface CanonicalPostgresDestination {
   isPooledOrLocalhost: boolean
 }
 
+export interface CanonicalPreviewPoolConfig {
+  connectionString: string
+  host: string
+  port: number
+  database: string
+  user: string
+  password: string
+}
+
 export function canonicalizePostgresHost(hostname: string): string {
   const normalized = hostname.trim().toLowerCase().replace(/\.+$/, '')
   // Treat Neon pooled and direct endpoint aliases as the same logical database endpoint.
@@ -152,7 +177,6 @@ export function parsePostgresDestination(
     if (!decodedPath) return null
 
     const canonicalHost = canonicalizePostgresHost(rawHost)
-    // Match @vercel/postgres createPool() requirements without inspecting query/auth strings.
     const isPooledOrLocalhost = rawHost === 'localhost' || rawHost.includes('-pooler.')
 
     return {
@@ -167,6 +191,126 @@ export function parsePostgresDestination(
   }
 }
 
+function safeDecodeComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return null
+  }
+}
+
+function parseStrictPreviewConfig(
+  connectionString: string,
+):
+  | { ok: true; destination: CanonicalPostgresDestination; poolConfig: CanonicalPreviewPoolConfig }
+  | { ok: false; reason: 'invalid_preview_database_url' | 'unsupported_preview_database_url' } {
+  if (/[\s\0\\#]/.test(connectionString)) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(connectionString)
+  } catch {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  const rawHost = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '')
+  if (!rawHost) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  const portStr = parsed.port || '5432'
+  const portNum = Number(portStr)
+  if (!/^\d+$/.test(portStr) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  // Require explicit non-empty credentials so the driver never inherits PGUSER / PGPASSWORD.
+  if (!parsed.username || !parsed.password) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+  const user = safeDecodeComponent(parsed.username)
+  const password = safeDecodeComponent(parsed.password)
+  if (!user || !password || /[\0\r\n]/.test(user) || /[\0\r\n]/.test(password)) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  const strippedPath = parsed.pathname.replace(/^\/+/, '')
+  if (!strippedPath || strippedPath.includes('/')) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+  const database = safeDecodeComponent(strippedPath)
+  if (!database || database.includes('/') || /[\0\r\n]/.test(database)) {
+    return { ok: false, reason: 'invalid_preview_database_url' }
+  }
+
+  // Strictly validate query parameters and reject duplicates or overrides (host, user, options, etc.).
+  const validatedParams = new Map<string, string>()
+  for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+    const key = rawKey.trim().toLowerCase()
+    if (!ALLOWED_PREVIEW_QUERY_PARAMS.has(key)) {
+      return { ok: false, reason: 'unsupported_preview_database_url' }
+    }
+    if (validatedParams.has(key)) {
+      return { ok: false, reason: 'unsupported_preview_database_url' }
+    }
+    const value = rawValue.trim()
+    if (key === 'sslmode') {
+      const normalizedSsl = value.toLowerCase()
+      if (!ALLOWED_SSLMODES.has(normalizedSsl)) {
+        return { ok: false, reason: 'unsupported_preview_database_url' }
+      }
+      validatedParams.set(key, normalizedSsl)
+    } else if (key === 'connect_timeout') {
+      const timeout = Number(value)
+      if (!/^\d+$/.test(value) || !Number.isInteger(timeout) || timeout < 1 || timeout > 120) {
+        return { ok: false, reason: 'unsupported_preview_database_url' }
+      }
+      validatedParams.set(key, String(timeout))
+    }
+  }
+
+  const isPooledOrLocalhost = rawHost === 'localhost' || rawHost.includes('-pooler.')
+  if (!isPooledOrLocalhost) {
+    return { ok: false, reason: 'unsupported_preview_database_url' }
+  }
+
+  // Rebuild a fresh self-contained canonical connection string rather than forwarding raw input.
+  const canonicalQuery = new URLSearchParams()
+  const sortedKeys = Array.from(validatedParams.keys()).sort()
+  for (const key of sortedKeys) {
+    canonicalQuery.set(key, validatedParams.get(key) as string)
+  }
+  const canonicalConnectionString =
+    `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}` +
+    `@${rawHost}:${portNum}/${encodeURIComponent(database)}` +
+    (sortedKeys.length > 0 ? `?${canonicalQuery.toString()}` : '')
+
+  return {
+    ok: true,
+    destination: {
+      rawHost,
+      canonicalHost: canonicalizePostgresHost(rawHost),
+      port: String(portNum),
+      database,
+      isPooledOrLocalhost,
+    },
+    poolConfig: {
+      connectionString: canonicalConnectionString,
+      host: rawHost,
+      port: portNum,
+      database,
+      user,
+      password,
+    },
+  }
+}
+
 function parseAllowlistedPreviewHosts(): Set<string> {
   const raw = readRaw('PREVIEW_ALLOWED_DATABASE_HOSTS')
   const hosts = new Set<string>()
@@ -174,7 +318,7 @@ function parseAllowlistedPreviewHosts(): Set<string> {
   for (const part of raw.split(',')) {
     const trimmed = part.trim()
     if (!trimmed) continue
-    if (trimmed.includes('://') || trimmed.includes('/') || trimmed.includes('@')) {
+    if (trimmed.includes('://') || trimmed.includes('/') || trimmed.includes('@') || /\s/.test(trimmed)) {
       return new Set()
     }
     hosts.add(canonicalizePostgresHost(trimmed))
@@ -192,14 +336,13 @@ function collectInheritedProductionHosts(): Set<string> {
     if (parsed) {
       hosts.add(parsed.canonicalHost)
     } else {
-      // Malformed inherited DB URL cannot be trusted as safe for comparison.
       try {
         const fallback = new URL(value)
         if (fallback.hostname) {
           hosts.add(canonicalizePostgresHost(fallback.hostname))
         }
       } catch {
-        // Handled separately when enforcing preview DB isolation.
+        // Ignore unparseable inherited value here; allowlist still gates preview.
       }
     }
   }
@@ -215,7 +358,7 @@ function collectInheritedProductionHosts(): Set<string> {
 
 export type DatabaseResolution =
   | { allowed: true; source: 'default' }
-  | { allowed: true; source: 'preview'; connectionString: string }
+  | { allowed: true; source: 'preview'; connectionString: string; poolConfig: CanonicalPreviewPoolConfig }
   | {
       allowed: false
       reason:
@@ -244,44 +387,46 @@ export function getResolvedDatabaseUrl(): DatabaseResolution {
     return { allowed: false, reason: 'preview_database_not_configured' }
   }
 
-  const destDatabase = previewDatabaseUrl ? parsePostgresDestination(previewDatabaseUrl) : null
-  const destPostgres = previewPostgresUrl ? parsePostgresDestination(previewPostgresUrl) : null
+  const parsedDatabase = previewDatabaseUrl ? parseStrictPreviewConfig(previewDatabaseUrl) : null
+  const parsedPostgres = previewPostgresUrl ? parseStrictPreviewConfig(previewPostgresUrl) : null
 
-  if ((previewDatabaseUrl && !destDatabase) || (previewPostgresUrl && !destPostgres)) {
-    return { allowed: false, reason: 'invalid_preview_database_url' }
+  if (parsedDatabase && !parsedDatabase.ok) {
+    return { allowed: false, reason: parsedDatabase.reason }
+  }
+  if (parsedPostgres && !parsedPostgres.ok) {
+    return { allowed: false, reason: parsedPostgres.reason }
   }
 
-  if (destDatabase && destPostgres) {
-    if (
-      destDatabase.canonicalHost !== destPostgres.canonicalHost ||
-      destDatabase.port !== destPostgres.port ||
-      destDatabase.database !== destPostgres.database
-    ) {
+  if (parsedDatabase?.ok && parsedPostgres?.ok) {
+    if (parsedDatabase.poolConfig.connectionString !== parsedPostgres.poolConfig.connectionString) {
       return { allowed: false, reason: 'contradictory_preview_database_config' }
     }
   }
 
-  const connectionString = previewDatabaseUrl || previewPostgresUrl
-  const destination = (destDatabase || destPostgres) as CanonicalPostgresDestination
-
-  if (!destination.isPooledOrLocalhost) {
-    return { allowed: false, reason: 'unsupported_preview_database_url' }
-  }
+  const chosen = (parsedDatabase?.ok ? parsedDatabase : parsedPostgres) as Extract<
+    ReturnType<typeof parseStrictPreviewConfig>,
+    { ok: true }
+  >
 
   // Reject if destination matches any inherited production database host/alias.
   const inheritedHosts = collectInheritedProductionHosts()
-  if (inheritedHosts.has(destination.canonicalHost)) {
+  if (inheritedHosts.has(chosen.destination.canonicalHost)) {
     return { allowed: false, reason: 'preview_database_matches_production' }
   }
 
   // Require explicit independently configured preview endpoint allowlist so
   // isolation does not rely solely on inherited production vars remaining present.
   const allowlistedHosts = parseAllowlistedPreviewHosts()
-  if (allowlistedHosts.size === 0 || !allowlistedHosts.has(destination.canonicalHost)) {
+  if (allowlistedHosts.size === 0 || !allowlistedHosts.has(chosen.destination.canonicalHost)) {
     return { allowed: false, reason: 'preview_database_not_allowlisted' }
   }
 
-  return { allowed: true, source: 'preview', connectionString }
+  return {
+    allowed: true,
+    source: 'preview',
+    connectionString: chosen.poolConfig.connectionString,
+    poolConfig: chosen.poolConfig,
+  }
 }
 
 export function isMailgunAllowed(): boolean {
