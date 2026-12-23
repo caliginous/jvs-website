@@ -409,20 +409,22 @@ function normalizeAclFilter(filter: string): string {
   return filter.replace(/\s+/g, ' ').replace(/'/g, '"').trim()
 }
 
+const ALLOWED_RECIPE_DRAFT_ACL_FILTERS = new Set([
+  '_id in path("**")',
+  '_id in path("drafts.**")',
+  '_type == "recipe"',
+  '"recipe" == _type',
+  '_type == "recipe" && _id in path("drafts.**")',
+  '_id in path("drafts.**") && _type == "recipe"',
+  '(_type == "recipe") && (_id in path("drafts.**"))',
+  '_type == "recipe" && _id in path("**")',
+  '(_id in path("**")) && (_id in path("drafts.**") || _id in path("versions.**"))',
+  '(_id in path("**")) && (_id in path("versions.**") || _id in path("drafts.**"))',
+  '_id in path("**") && (_id in path("drafts.**") || _id in path("versions.**"))',
+])
+
 function filterCoversRecipeDrafts(rawFilter: string): boolean {
-  const f = normalizeAclFilter(rawFilter)
-  if (f === '_id in path("**")') return true
-  if (f === '_id in path("drafts.**")') return true
-  if (f === '_type == "recipe"' || f === '"recipe" == _type') return true
-  if (
-    f === '_type == "recipe" && _id in path("drafts.**")' ||
-    f === '_id in path("drafts.**") && _type == "recipe"' ||
-    f === '(_type == "recipe") && (_id in path("drafts.**"))' ||
-    f === '_type == "recipe" && _id in path("**")'
-  ) {
-    return true
-  }
-  return false
+  return ALLOWED_RECIPE_DRAFT_ACL_FILTERS.has(normalizeAclFilter(rawFilter))
 }
 
 function aclGrantsRecipeDraftCreate(payload: unknown): boolean {
@@ -749,22 +751,52 @@ function isAccompanimentTitle(line: string, next: string | undefined): boolean {
 }
 
 function normalizeComponents(value: unknown): Array<{ title: string; ingredients: string[]; instructions: string[] }> {
-  if (!Array.isArray(value)) return []
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) {
+    throw new RecipeImportError('Accompaniments must be a list', 400)
+  }
   const components: Array<{ title: string; ingredients: string[]; instructions: string[] }> = []
   for (const item of value) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new RecipeImportError('Each accompaniment must be an object with a title and ingredients', 400)
+    }
     const record = item as { title?: unknown; ingredients?: unknown; instructions?: unknown }
-    const title = typeof record.title === 'string' ? record.title.trim() : ''
-    if (!title) continue
+    if (typeof record.title !== 'string') {
+      throw new RecipeImportError('Each accompaniment must have a text title', 400)
+    }
+    const title = record.title.replace(/\s+/g, ' ').trim()
+    if (!title) {
+      throw new RecipeImportError('Each accompaniment must have a non-empty title', 400)
+    }
     if (title.length > IMPORTER_LIMITS.componentTitleMaxLength) {
       throw new RecipeImportError(
         `Accompaniment title must be ${IMPORTER_LIMITS.componentTitleMaxLength} characters or fewer`,
         400,
       )
     }
-    const ingredients = normalizeRawTextLines(record.ingredients)
-    if (ingredients.length === 0) continue
-    const instructions = normalizeRawTextLines(record.instructions)
+    if (!Array.isArray(record.ingredients)) {
+      throw new RecipeImportError(
+        `Accompaniment "${safeLabel(title)}" must provide a list of ingredients`,
+        400,
+      )
+    }
+    const ingredients = normalizeStrictTextLines(
+      record.ingredients,
+      `ingredient in accompaniment "${safeLabel(title)}"`,
+    )
+    if (record.instructions !== undefined && !Array.isArray(record.instructions)) {
+      throw new RecipeImportError(
+        `Accompaniment "${safeLabel(title)}" instructions must be a list`,
+        400,
+      )
+    }
+    const instructions =
+      record.instructions === undefined
+        ? []
+        : normalizeStrictTextLines(
+            record.instructions,
+            `instruction in accompaniment "${safeLabel(title)}"`,
+          )
     components.push({
       title,
       ingredients: validateComponentIngredients(ingredients, title),
@@ -772,6 +804,19 @@ function normalizeComponents(value: unknown): Array<{ title: string; ingredients
     })
   }
   return components
+}
+
+function normalizeStrictTextLines(value: unknown[], label: string): string[] {
+  const cleaned: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw new RecipeImportError(`Each ${label} must be text`, 400)
+    }
+    const text = item.replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    cleaned.push(text)
+  }
+  return cleaned
 }
 
 function validateComponentIngredients(items: string[], title: string): string[] {
@@ -798,39 +843,67 @@ function safeLabel(value: string): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, 60)
 }
 
+function stringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((value, index) => value === b[index])
+}
+
 function mergeComponents(
   preferred: Array<{ title: string; ingredients: string[]; instructions: string[] }>,
   extra: Array<{ title: string; ingredients: string[]; instructions: string[] }>,
 ): RecipeComponent[] {
-  const seen = new Set<string>()
-  const merged: RecipeComponent[] = []
-  for (const component of [...extra, ...preferred]) {
-    const title = component.title.trim()
-    if (!title) continue
+  // Validate every component across all sources before any deduplication so
+  // oversized or malformed duplicates can never be silently discarded.
+  const validated = [...extra, ...preferred].map((component) => {
+    const title = component.title.replace(/\s+/g, ' ').trim()
+    if (!title) {
+      throw new RecipeImportError('Each accompaniment must have a non-empty title', 400)
+    }
     if (title.length > IMPORTER_LIMITS.componentTitleMaxLength) {
       throw new RecipeImportError(
         `Accompaniment title must be ${IMPORTER_LIMITS.componentTitleMaxLength} characters or fewer`,
         400,
       )
     }
-    const key = title.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    const ingredients = validateComponentIngredients(
-      normalizeRawTextLines(component.ingredients),
+    return {
       title,
-    )
-    const instructions = validateComponentInstructions(
-      normalizeRawTextLines(component.instructions),
-      title,
-    )
-    merged.push({
+      ingredients: validateComponentIngredients(
+        normalizeRawTextLines(component.ingredients),
+        title,
+      ),
+      instructions: validateComponentInstructions(
+        normalizeRawTextLines(component.instructions),
+        title,
+      ),
+    }
+  })
+
+  const seen = new Map<string, RecipeComponent>()
+  const merged: RecipeComponent[] = []
+  for (const component of validated) {
+    const key = component.title.toLowerCase()
+    const existing = seen.get(key)
+    if (existing) {
+      if (
+        stringArraysEqual(existing.ingredients, component.ingredients) &&
+        stringArraysEqual(existing.instructions, component.instructions)
+      ) {
+        continue
+      }
+      throw new RecipeImportError(
+        `Duplicate accompaniment title "${safeLabel(component.title)}" has different ingredients or instructions. Give each accompaniment a distinct name.`,
+        400,
+      )
+    }
+    const entry: RecipeComponent = {
       _type: 'recipeComponent',
       _key: randomKey(),
-      title,
-      ingredients,
-      instructions,
-    })
+      title: component.title,
+      ingredients: component.ingredients,
+      instructions: component.instructions,
+    }
+    seen.set(key, entry)
+    merged.push(entry)
   }
   return merged
 }

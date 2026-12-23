@@ -369,6 +369,143 @@ describe('recipe import parsing', () => {
       expect(draft.cookTime).toBe(8)
     })
   })
+
+  describe('P006-02 accompaniment collision and validation integrity', () => {
+    const makeIngLines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `${i + 1} g ingredient ${i + 1}`)
+    const makeSteps = (count: number) =>
+      Array.from({ length: count }, (_, i) => `Step ${i + 1}`)
+
+    it('rejects two different structured accompaniments with the same title instead of dropping data', async () => {
+      await expect(
+        importRecipe({
+          rawText: 'Soup\nIngredients\n1 cup beans\nMethod\nBoil soup.\nDip\n1 tsp oil\nBlend.\nDip\n1 tsp tahini\nMix.',
+          allowModel: false,
+        }),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        importRecipe({
+          rawText: 'Soup\nIngredients\n1 cup beans\nMethod\nBoil soup.\nDip\n1 tsp oil\nBlend.\nDip\n1 tsp tahini\nMix.',
+          allowModel: false,
+        }),
+      ).rejects.toThrow(/distinct name/i)
+    })
+
+    it('rejects matching accompaniment titles with different casing and different content', () => {
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [
+            { title: 'Herb Dip', ingredients: ['1 tsp oil'], instructions: ['Blend.'] },
+            { title: 'herb dip', ingredients: ['1 tsp tahini'], instructions: ['Mix.'] },
+          ],
+        }),
+      ).toThrow(/distinct name/i)
+    })
+
+    it('deduplicates genuinely identical duplicate components across explicit and extracted sources', () => {
+      const draft = toSanityRecipeDraft({
+        ...latkesExtraction,
+        instructions: [
+          'Fry latkes.',
+          'Dip',
+          '1 tsp oil',
+          'Blend.',
+        ],
+        components: [
+          { title: 'dip', ingredients: ['1 tsp oil'], instructions: ['Blend.'] },
+        ],
+      })
+      expect(draft.components).toHaveLength(1)
+      expect(draft.components?.[0]).toMatchObject({
+        title: 'Dip',
+        ingredients: ['1 tsp oil'],
+        instructions: ['Blend.'],
+      })
+    })
+
+    it('rejects a second matching component with 41 ingredients instead of skipping it', async () => {
+      await expect(
+        importRecipe({
+          rawText: `Soup\nIngredients\n1 cup beans\nMethod\nBoil soup.\nDip\n1 tsp oil\nBlend.\nDip\n${makeIngLines(41).join('\n')}\nMix.`,
+          allowModel: false,
+        }),
+      ).rejects.toThrow(/maximum is 40/i)
+    })
+
+    it('rejects a second matching component with 41 instructions instead of skipping it', async () => {
+      await expect(
+        importRecipe({
+          rawText: `Soup\nIngredients\n1 cup beans\nMethod\nBoil soup.\nDip\n1 tsp oil\nBlend.\nDip\n1 tsp oil\n${makeSteps(41).join('\n')}`,
+          allowModel: false,
+        }),
+      ).rejects.toThrow(/maximum is 40/i)
+    })
+
+    it('rejects conflicting components across explicit model output and extracted instructions', () => {
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          instructions: ['Fry latkes.', 'Dip', '1 tsp oil', 'Blend.'],
+          components: [{ title: 'Dip', ingredients: ['1 tsp tahini'], instructions: ['Stir.'] }],
+        }),
+      ).toThrow(/distinct name/i)
+    })
+
+    it('rejects malformed supplied components instead of silently dropping them', () => {
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: 'not-an-array',
+        }),
+      ).toThrow(/list/i)
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [null],
+        }),
+      ).toThrow(/object/i)
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [{ title: '', ingredients: ['1 tsp salt'], instructions: [] }],
+        }),
+      ).toThrow(/non-empty title/i)
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [{ title: 'Dip', ingredients: [], instructions: [] }],
+        }),
+      ).toThrow(/ingredient/i)
+      expect(() =>
+        toSanityRecipeDraft({
+          ...latkesExtraction,
+          components: [{ title: 'Dip', ingredients: [123], instructions: [] }],
+        }),
+      ).toThrow(/text/i)
+    })
+
+    it('keeps valid distinct accompaniments alongside serving notes and sign-offs', () => {
+      const draft = toSanityRecipeDraft({
+        ...latkesExtraction,
+        instructions: [
+          'Fry latkes.',
+          'Garlic dip',
+          '1 tsp oil',
+          'Blend.',
+          'Herb sauce',
+          '2 tbsp tahini',
+          'Stir.',
+          'Serve immediately.',
+          'Beteavon!',
+        ],
+      })
+      expect(draft.components).toHaveLength(2)
+      expect(draft.components?.map((c) => c.title)).toEqual(['Garlic dip', 'Herb sauce'])
+      expect(draft.instructions).toEqual(['Fry latkes.', 'Serve immediately.'])
+      expect(draft.content?.map((b) => b.children[0].text)).toContain('Beteavon!')
+    })
+  })
 })
 
 describe('recipe page loading', () => {
@@ -583,9 +720,10 @@ describe('verifySanityEditor', () => {
     )
   })
 
-  it('accepts drafts-only contributor and recipe-scoped create ACLs', async () => {
+  it('accepts drafts-only contributor, observed drafts/versions, and recipe-scoped create ACLs', async () => {
     for (const filter of [
       '_id in path("drafts.**")',
+      '(_id in path("**")) && (_id in path("drafts.**") || _id in path("versions.**"))',
       '_type == "recipe"',
       '_type == "recipe" && _id in path("drafts.**")',
       "_type == 'recipe' && _id in path('drafts.**')",
@@ -608,6 +746,7 @@ describe('verifySanityEditor', () => {
     const deniedAcls = [
       [{ filter: '_id in path("**")', permissions: ['read', 'history'] }],
       [{ filter: '_id in path("**")', permissions: ['read', 'update'] }],
+      [{ filter: '_id in path("versions.**")', permissions: ['create'] }],
       [{ filter: '_type == "article"', permissions: ['read', 'update', 'create'] }],
       [{ filter: '_type != "recipe"', permissions: ['create'] }],
       [],
