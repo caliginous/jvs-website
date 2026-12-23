@@ -5,15 +5,20 @@ const resolvedSiteUrl =
     ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}`
     : undefined);
 
-function resolvePublicVercelEnv() {
+function resolveBuildVercelEnv() {
   const serverEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
   const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
   const known = new Set(['production', 'preview', 'development']);
   if (serverEnv && !known.has(serverEnv)) return 'unknown';
   if (publicEnv && !known.has(publicEnv)) return 'unknown';
   if (serverEnv && publicEnv && serverEnv !== publicEnv) return 'unknown';
-  return serverEnv || publicEnv || '';
+  const resolved = serverEnv || publicEnv || '';
+  if (!resolved && process.env.VERCEL === '1') return 'unknown';
+  return resolved;
 }
+
+const resolvedBuildVercelEnv = resolveBuildVercelEnv();
+const resolvedBuildIsHosted = process.env.VERCEL === '1' ? '1' : '';
 
 const nextConfig = {
   trailingSlash: false,
@@ -39,7 +44,9 @@ const nextConfig = {
   },
   env: {
     NEXT_PUBLIC_SITE_URL: resolvedSiteUrl,
-    NEXT_PUBLIC_VERCEL_ENV: resolvePublicVercelEnv(),
+    NEXT_PUBLIC_VERCEL_ENV: resolvedBuildVercelEnv,
+    JVS_BUILD_VERCEL_ENV: resolvedBuildVercelEnv,
+    JVS_BUILD_IS_HOSTED: resolvedBuildIsHosted,
   },
 };
 

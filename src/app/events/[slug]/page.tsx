@@ -93,7 +93,7 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
     ? `${formattedSelectedDate} — ${baseDescription}`
     : baseDescription;
   const blockIndexing = shouldBlockIndexing();
-  const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || (blockIndexing ? '' : 'https://jvs.org.uk');
+  const siteOrigin = blockIndexing ? '' : (process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs.org.uk');
   const url = siteOrigin
     ? getTesseraShareUrl(siteOrigin, slug, {
         dateId: requestedDateId,
@@ -131,7 +131,7 @@ export async function generateMetadata({ params, searchParams }: EventPageProps)
       description,
       images: ogImage ? [ogImage] : undefined,
     },
-    alternates: { canonical: url },
+    ...(!blockIndexing && url ? { alternates: { canonical: url } } : {}),
   };
 }
 

@@ -8,8 +8,19 @@ declare global {
 
 function isClientAnalyticsAllowed(): boolean {
   if (typeof window === 'undefined') return false;
+  const buildEnv = (process.env.JVS_BUILD_VERCEL_ENV || '').trim().toLowerCase();
   const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
-  if (publicEnv === 'preview' || (publicEnv && !['production', 'development'].includes(publicEnv))) {
+  const known = ['production', 'development'];
+  if (buildEnv === 'preview' || (buildEnv && !known.includes(buildEnv))) {
+    return false;
+  }
+  if (publicEnv === 'preview' || (publicEnv && !known.includes(publicEnv))) {
+    return false;
+  }
+  if (buildEnv && publicEnv && buildEnv !== publicEnv) {
+    return false;
+  }
+  if (process.env.JVS_BUILD_IS_HOSTED === '1' && !buildEnv && !publicEnv) {
     return false;
   }
   if (typeof document !== 'undefined' && document.documentElement?.dataset?.jvsAnalytics === 'disabled') {

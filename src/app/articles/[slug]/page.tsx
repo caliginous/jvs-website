@@ -86,7 +86,7 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
   const description = sanity?.seo?.metaDescription || sanity?.excerpt || '';
   const ogImage = sanity?.seo?.ogImageUrl || sanity?.externalImageUrl || sanity?.featuredImage?.asset?.url;
   const blockIndexing = shouldBlockIndexing();
-  const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || (blockIndexing ? '' : 'https://jvs-vercel.vercel.app');
+  const baseUrl = blockIndexing ? '' : (process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app');
   const url = baseUrl ? `${baseUrl}/articles/${slug}` : undefined;
 
   return {

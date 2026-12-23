@@ -1,24 +1,11 @@
-import { createPool, db, sql } from '@vercel/postgres'
-import { getResolvedDatabaseUrl } from '@/lib/envPolicy'
+import {
+  connectPostgresClient,
+  DatabaseUnavailableError,
+  executePostgresSql,
+} from '@/lib/postgresClient'
 import { RatingSummary } from './ratingDisplay'
 
-export class DatabaseUnavailableError extends Error {
-  constructor(reason: string) {
-    super(`Database unavailable: ${reason}`)
-    this.name = 'DatabaseUnavailableError'
-  }
-}
-
-let cachedPreviewPool: { url: string; pool: ReturnType<typeof createPool> } | null = null
-
-function resolvePreviewPool(connectionString: string) {
-  if (cachedPreviewPool?.url === connectionString) {
-    return cachedPreviewPool.pool
-  }
-  const pool = createPool({ connectionString })
-  cachedPreviewPool = { url: connectionString, pool }
-  return pool
-}
+export { DatabaseUnavailableError }
 
 type RatingRow = {
   count?: number | string | null
@@ -40,16 +27,7 @@ function mapRow(row: RatingRow | undefined): RatingSummary {
 }
 
 export async function readRecipeRating(recipeId: string, voterKey: string | null): Promise<RatingSummary> {
-  const dbResolution = getResolvedDatabaseUrl()
-  if (!dbResolution.allowed) {
-    throw new DatabaseUnavailableError(dbResolution.reason)
-  }
-  const querySql =
-    dbResolution.source === 'preview'
-      ? resolvePreviewPool(dbResolution.connectionString).sql
-      : sql
-
-  const { rows } = await querySql<RatingRow>`
+  const { rows } = await executePostgresSql<RatingRow>`
     SELECT
       COUNT(*)::int AS count,
       CASE WHEN COUNT(*) = 0 THEN NULL ELSE AVG(rating)::float8 END AS average,
@@ -67,14 +45,7 @@ export async function writeRecipeRating(
   voterKey: string,
   rating: number,
 ): Promise<RatingSummary> {
-  const dbResolution = getResolvedDatabaseUrl()
-  if (!dbResolution.allowed) {
-    throw new DatabaseUnavailableError(dbResolution.reason)
-  }
-  const client =
-    dbResolution.source === 'preview'
-      ? await resolvePreviewPool(dbResolution.connectionString).connect()
-      : await db.connect()
+  const client = await connectPostgresClient()
   let started = false
   try {
     await client.sql`BEGIN`
