@@ -24,8 +24,10 @@ out/
 # Test results
 test-results/
 
-# Screenshots (large files)
+# Screenshots (large files) — keep intended website PNG assets under public/
 *.png
+!public/*.png
+!public/**/*.png
 
 # Logs
 logs/
