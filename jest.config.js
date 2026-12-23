@@ -57,4 +57,4 @@ module.exports = async () => {
     '^.+\\.module\\.(css|sass|scss)$',
   ]
   return config
-} 
+}
