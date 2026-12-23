@@ -37,6 +37,7 @@ export default function EventCard({ event }: EventCardProps) {
 
   const isSoldOut = event.stockQuantity === 0;
   const isAvailable = event.available !== false;
+  const imageSrc = event.coverImage || event.featuredImageUrl;
 
   // Format date for display (using London timezone for consistency with tickets)
   const formatDate = (dateString: string) => {
@@ -58,9 +59,9 @@ export default function EventCard({ event }: EventCardProps) {
     <div className="bg-white rounded-lg shadow-lg overflow-hidden hover:shadow-xl transition-shadow duration-300 h-full flex flex-col">
       {/* Event Image with Price Badge */}
       <div className="relative aspect-[4/3] bg-gradient-to-br from-green-400 to-green-600">
-        {(event.coverImage || event.featuredImageUrl) ? (
+        {imageSrc ? (
           <Image 
-            src={event.coverImage || event.featuredImageUrl} 
+            src={imageSrc}
             alt={event.name}
             fill
             className="object-cover"

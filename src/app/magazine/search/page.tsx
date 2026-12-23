@@ -54,9 +54,21 @@ export default function MagazineSearchPage() {
     });
   };
 
+  // Escape HTML from the untrusted snippet, then re-introduce a single allowed
+  // <mark> → styled <span> transformation. This avoids trusting whatever the
+  // search API returns as safe HTML.
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const highlightSnippet = (snippet: string) => {
-    return snippet.replace(
-      /<mark>(.*?)<\/mark>/g,
+    const safe = escapeHtml(snippet);
+    return safe.replace(
+      /&lt;mark&gt;(.*?)&lt;\/mark&gt;/g,
       '<span class="bg-yellow-200 font-semibold">$1</span>'
     );
   };
@@ -92,7 +104,7 @@ export default function MagazineSearchPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search for articles, recipes, authors, or topics..."
-              className="flex-1 px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+              className="flex-1 px-4 py-3 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
               disabled={loading}
             />
             <button

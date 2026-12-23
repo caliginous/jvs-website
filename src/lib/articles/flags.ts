@@ -1,18 +1,15 @@
-// Feature flags for the article system
-// These control whether Sanity articles are enabled and aggregated with WordPress articles
-
-// Enable article aggregation (combining WordPress and Sanity articles)
-export const AGGREGATION_ENABLED = true;
+// Feature flags for the article system (Sanity is the sole website CMS)
+import { getSanityApiToken, isRevalidationAllowed } from '@/lib/envPolicy';
 
 // Enable Sanity articles (derived from environment variables)
 export const SANITY_ENABLED = !!(
   process.env.NEXT_PUBLIC_SANITY_PROJECT_ID &&
   process.env.NEXT_PUBLIC_SANITY_DATASET &&
-  process.env.SANITY_API_TOKEN
+  getSanityApiToken()
 );
 
 // Enable article revalidation endpoint
-export const REVALIDATION_ENABLED = !!process.env.REVALIDATE_ARTICLES_SECRET;
+export const REVALIDATION_ENABLED = isRevalidationAllowed() && !!process.env.REVALIDATE_ARTICLES_SECRET;
 
 // Enable article search functionality
 export const SEARCH_ENABLED = true;

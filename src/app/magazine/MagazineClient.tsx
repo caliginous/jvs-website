@@ -55,10 +55,10 @@ export default function MagazineClient({ initialMagazines }: MagazineClientProps
               Explore our complete collection of magazines from 1990 to present
             </p>
             <form action="/magazine/" className="grid grid-cols-1 md:grid-cols-4 gap-3 max-w-4xl mx-auto">
-              <input name="q" value={q} onChange={(e)=>setQ(e.target.value)} placeholder="Search title/summary/OCR" className="px-4 py-3 border rounded" />
-              <input name="category" value={category} onChange={(e)=>setCategory(e.target.value)} placeholder="Category" className="px-4 py-3 border rounded" />
-              <input name="tag" value={tag} onChange={(e)=>setTag(e.target.value)} placeholder="Tag" className="px-4 py-3 border rounded" />
-              <select name="year" value={year} onChange={(e)=>setYear(e.target.value)} className="px-4 py-3 border rounded">
+              <input name="q" value={q} onChange={(e)=>setQ(e.target.value)} placeholder="Search title/summary/OCR" className="px-4 py-3 border rounded bg-white text-gray-900 placeholder:text-gray-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed" />
+              <input name="category" value={category} onChange={(e)=>setCategory(e.target.value)} placeholder="Category" className="px-4 py-3 border rounded bg-white text-gray-900 placeholder:text-gray-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed" />
+              <input name="tag" value={tag} onChange={(e)=>setTag(e.target.value)} placeholder="Tag" className="px-4 py-3 border rounded bg-white text-gray-900 placeholder:text-gray-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed" />
+              <select name="year" value={year} onChange={(e)=>setYear(e.target.value)} className="px-4 py-3 border rounded bg-white text-gray-900 placeholder:text-gray-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed">
                 <option value="">Year</option>
                 {years.map((y)=> (
                   <option key={y} value={y}>{y}</option>

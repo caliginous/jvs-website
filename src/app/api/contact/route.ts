@@ -1,80 +1,126 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { sendEmailViaMailgun } from '@/lib/email';
+import { NextRequest, NextResponse } from 'next/server'
+import { sendEmailViaMailgun } from '@/lib/email'
+import { createRequestId, logOperationalEvent } from '@/lib/safeLog'
+import { verifyTurnstile } from '@/lib/turnstile'
 
-export const runtime = 'edge';
+export const runtime = 'edge'
 
-async function parseRequestBody(request: NextRequest): Promise<Record<string, string>> {
-  const contentType = request.headers.get('content-type') || '';
-  
+const ROUTE = '/api/contact'
+const DELIVERY_FAILURE_MESSAGE =
+  "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk."
+
+class BadRequestError extends Error {}
+
+function readStringField(body: Record<string, unknown>, key: string): string {
+  const value = body[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+async function parseRequestBody(request: NextRequest): Promise<Record<string, unknown>> {
+  const contentType = request.headers.get('content-type') || ''
+
   if (contentType.includes('application/json')) {
-    return await request.json();
+    let parsed: unknown
+    try {
+      parsed = await request.json()
+    } catch {
+      throw new BadRequestError('Invalid JSON body')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new BadRequestError('Invalid request body')
+    }
+    return parsed as Record<string, unknown>
   }
-  
+
   if (contentType.includes('application/x-www-form-urlencoded')) {
-    const formData = await request.formData();
-    const body: Record<string, string> = {};
+    const formData = await request.formData()
+    const body: Record<string, unknown> = {}
     formData.forEach((value, key) => {
-      body[key] = value.toString();
-    });
-    return body;
+      body[key] = value.toString()
+    })
+    return body
   }
-  
-  throw new Error('Unsupported content type');
+
+  throw new BadRequestError('Unsupported content type')
 }
 
 export async function POST(request: NextRequest) {
+  const requestId = createRequestId()
+  const isFormSubmission = (request.headers.get('content-type') || '').includes(
+    'application/x-www-form-urlencoded',
+  )
+
   try {
-    const body = await parseRequestBody(request);
-    const { name, email, subject, message, turnstileToken } = body;
-    const isFormSubmission = (request.headers.get('content-type') || '').includes('application/x-www-form-urlencoded');
+    const body = await parseRequestBody(request)
+    const name = readStringField(body, 'name')
+    const email = readStringField(body, 'email')
+    const subject = readStringField(body, 'subject')
+    const message = readStringField(body, 'message')
+    const turnstileToken = readStringField(body, 'turnstileToken')
 
     // Validate required fields
     if (!name || !email || !subject || !message) {
       if (isFormSubmission) {
-        return NextResponse.redirect(new URL('/contact?error=missing-fields', request.url));
+        return NextResponse.redirect(new URL('/contact?error=missing-fields', request.url), 303)
       }
       return NextResponse.json(
-        { error: 'Missing required fields' },
-        { status: 400 }
-      );
+        { outcome: 'invalid_input', error: 'Missing required fields' },
+        { status: 400 },
+      )
     }
 
-    // Validate Turnstile token (skip for plain form submissions as they won't have it)
-    if (!turnstileToken && !isFormSubmission) {
+    // Always require a valid Turnstile token regardless of content type. Both the JSON
+    // fetch path and the plain HTML form path must include the token field.
+    if (!turnstileToken) {
+      if (isFormSubmission) {
+        return NextResponse.redirect(
+          new URL('/contact?error=verification-required', request.url),
+          303,
+        )
+      }
       return NextResponse.json(
-        { error: 'Please complete the security verification' },
-        { status: 400 }
-      );
+        { outcome: 'invalid_input', error: 'Please complete the security verification' },
+        { status: 400 },
+      )
     }
 
-    // Verify Turnstile token with Cloudflare (only if token provided)
-    if (turnstileToken) {
-      const turnstileResponse = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          secret: process.env.TURNSTILE_SECRET_KEY,
-          response: turnstileToken,
-        }),
-      });
-
-      const turnstileResult = await turnstileResponse.json();
-
-      if (!turnstileResult.success) {
-        console.error('Turnstile verification failed:', turnstileResult);
-        if (isFormSubmission) {
-          return NextResponse.redirect(new URL('/contact?error=verification-failed', request.url));
-        }
+    const turnstileVerdict = await verifyTurnstile(turnstileToken)
+    if (turnstileVerdict !== 'ok') {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'turnstile_verify',
+        outcome: turnstileVerdict,
+        requestId,
+      })
+      if (isFormSubmission) {
+        const errorParam =
+          turnstileVerdict === 'rejected' ? 'verification-failed' : 'server-error'
+        return NextResponse.redirect(
+          new URL(`/contact?error=${errorParam}`, request.url),
+          303,
+        )
+      }
+      if (turnstileVerdict === 'misconfigured') {
         return NextResponse.json(
-          { error: 'Security verification failed. Please try again.' },
-          { status: 400 }
-        );
+          { outcome: 'misconfigured', error: 'Server misconfigured' },
+          { status: 500 },
+        )
       }
+      if (turnstileVerdict === 'unavailable') {
+        return NextResponse.json(
+          {
+            outcome: 'unavailable',
+            error: 'Security verification is temporarily unavailable. Please try again.',
+          },
+          { status: 503 },
+        )
+      }
+      return NextResponse.json(
+        { outcome: 'rejected', error: 'Security verification failed. Please try again.' },
+        { status: 400 },
+      )
     }
 
-    // Create email content
     const emailContent = `
 New Contact Form Submission
 
@@ -87,41 +133,78 @@ ${message}
 
 ---
 This message was submitted via the JVS website contact form.
-    `;
+    `
 
-    // Get environment from request context (Cloudflare Workers)
-    const env = (request as any).cf?.env || (globalThis as any).env;
+    const env = (request as { cf?: { env?: { JVS_SECRETS?: { get: (key: string) => Promise<string | null> } } } }).cf?.env
+      || (globalThis as { env?: { JVS_SECRETS?: { get: (key: string) => Promise<string | null> } } }).env
 
-    // Send email via Mailgun
-    const emailResult = await sendEmailViaMailgun({
-      from: name,
-      fromEmail: email,
-              to: process.env.CONTACT_EMAIL || 'info@jvs.org.uk',
-      subject: `JVS Contact Form: ${subject}`,
-      text: emailContent,
-    }, env);
+    const emailResult = await sendEmailViaMailgun(
+      {
+        from: name,
+        fromEmail: email,
+        to: process.env.CONTACT_EMAIL ? process.env.CONTACT_EMAIL.trim() : 'info@jvs.org.uk',
+        subject: `JVS Contact Form: ${subject}`,
+        text: emailContent,
+      },
+      env,
+      { route: ROUTE, requestId },
+    )
 
     if (!emailResult.success) {
-      console.error('Failed to send contact form email:', emailResult.error);
-      console.log('CONTACT FORM ENQUIRY (fallback):', emailContent);
+      if (isFormSubmission) {
+        const errorParam =
+          emailResult.outcome === 'invalid_input' ? 'missing-fields' : 'delivery-failed'
+        return NextResponse.redirect(new URL(`/contact?error=${errorParam}`, request.url), 303)
+      }
+      if (emailResult.outcome === 'invalid_input') {
+        return NextResponse.json(
+          { outcome: 'invalid_input', error: 'Please check your email address and try again.' },
+          { status: 400 },
+        )
+      }
+      const status = emailResult.outcome === 'rejected' ? 502 : 503
+      return NextResponse.json(
+        { outcome: emailResult.outcome, error: DELIVERY_FAILURE_MESSAGE },
+        { status },
+      )
     }
 
     if (isFormSubmission) {
-      return NextResponse.redirect(new URL('/contact?success=true', request.url));
+      return NextResponse.redirect(new URL('/contact?success=true', request.url), 303)
     }
     return NextResponse.json(
-      { message: 'Message sent successfully' },
-      { status: 200 }
-    );
+      { ok: true, outcome: 'accepted', message: 'Message sent successfully' },
+      { status: 200 },
+    )
   } catch (error) {
-    console.error('Error processing contact form:', error);
-    const isFormSubmission = (request.headers.get('content-type') || '').includes('application/x-www-form-urlencoded');
+    if (error instanceof BadRequestError) {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'parse_request',
+        outcome: 'invalid_input',
+        requestId,
+      })
+      if (isFormSubmission) {
+        return NextResponse.redirect(new URL('/contact?error=server-error', request.url), 303)
+      }
+      return NextResponse.json(
+        { outcome: 'invalid_input', error: 'Invalid request' },
+        { status: 400 },
+      )
+    }
+
+    logOperationalEvent({
+      route: ROUTE,
+      operation: 'handler',
+      outcome: 'internal_error',
+      requestId,
+    })
     if (isFormSubmission) {
-      return NextResponse.redirect(new URL('/contact?error=server-error', request.url));
+      return NextResponse.redirect(new URL('/contact?error=server-error', request.url), 303)
     }
     return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+      { outcome: 'internal_error', error: 'Internal server error' },
+      { status: 500 },
+    )
   }
-} 
+}

@@ -1,13 +1,13 @@
-import type { Post } from '@/lib/types';
 import type { SanityArticle } from './clients/sanity';
 
-// Unified article interface that works with both WordPress and Sanity data
+// Unified article interface backed by Sanity CMS
 export interface UnifiedArticle {
   id: string;
   title: string;
   slug: string;
   excerpt?: string;
   content?: string;
+  readingTimeMinutes?: number;
   date: string;
   author?: {
     node: {
@@ -32,65 +32,93 @@ export interface UnifiedArticle {
       slug: string;
     }>;
   };
-  source: 'wordpress' | 'sanity';
+  source: 'sanity';
   createdAt?: string;
   updatedAt?: string;
 }
 
-// Normalize WordPress article to unified format
-export function normalizeWordPressArticle(wordpressArticle: Post): UnifiedArticle {
-  return {
-    id: wordpressArticle.id,
-    title: wordpressArticle.title,
-    slug: wordpressArticle.slug,
-    excerpt: wordpressArticle.excerpt,
-    content: wordpressArticle.content,
-    date: wordpressArticle.date,
-    author: wordpressArticle.author,
-    featuredImage: wordpressArticle.featuredImage,
-    categories: wordpressArticle.categories,
-    tags: wordpressArticle.tags,
-    source: 'wordpress',
-    createdAt: wordpressArticle.date,
-    updatedAt: wordpressArticle.date,
-  };
+/** Safely extract valid category `{ name, slug }` nodes from GROQ results (skips null/incomplete refs). */
+export function mapSafeSanityCategories(
+  categories: unknown,
+): UnifiedArticle['categories'] | undefined {
+  if (!Array.isArray(categories)) return undefined;
+  const nodes: Array<{ name: string; slug: string }> = [];
+  for (const cat of categories) {
+    if (!cat || typeof cat !== 'object') continue;
+    const rec = cat as { name?: unknown; slug?: unknown };
+    if (typeof rec.name !== 'string' || !rec.name.trim()) continue;
+    const rawSlug =
+      rec.slug && typeof rec.slug === 'object'
+        ? (rec.slug as { current?: unknown }).current
+        : rec.slug;
+    if (typeof rawSlug !== 'string' || !rawSlug.trim()) continue;
+    nodes.push({ name: rec.name, slug: rawSlug });
+  }
+  return nodes.length > 0 ? { nodes } : undefined;
+}
+
+/** Safely extract valid tag nodes from GROQ results (skips null/empty values). */
+export function mapSafeSanityTags(tags: unknown): UnifiedArticle['tags'] | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  const nodes = tags
+    .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    .map((tag) => ({
+      name: tag,
+      slug: tag.toLowerCase().replace(/\s+/g, '-'),
+    }));
+  return nodes.length > 0 ? { nodes } : undefined;
+}
+
+/** Safely extract optional author name from GROQ results. */
+export function mapSafeSanityAuthor(author: unknown): UnifiedArticle['author'] | undefined {
+  if (!author || typeof author !== 'object') return undefined;
+  const name = (author as { name?: unknown }).name;
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+  return { node: { name } };
+}
+
+/** Safely extract optional featured image URL from externalImageUrl or expanded asset. */
+export function mapSafeSanityFeaturedImage(
+  sanityArticle: Pick<SanityArticle, 'title' | 'featuredImage' | 'externalImageUrl'>,
+): UnifiedArticle['featuredImage'] | undefined {
+  const externalUrl =
+    typeof sanityArticle.externalImageUrl === 'string' && sanityArticle.externalImageUrl.trim()
+      ? sanityArticle.externalImageUrl
+      : undefined;
+  const assetUrl =
+    sanityArticle.featuredImage &&
+    typeof sanityArticle.featuredImage === 'object' &&
+    sanityArticle.featuredImage.asset &&
+    typeof sanityArticle.featuredImage.asset === 'object' &&
+    typeof sanityArticle.featuredImage.asset.url === 'string' &&
+    sanityArticle.featuredImage.asset.url.trim()
+      ? sanityArticle.featuredImage.asset.url
+      : undefined;
+  const sourceUrl = externalUrl || assetUrl;
+  if (!sourceUrl) return undefined;
+  const altText =
+    sanityArticle.featuredImage &&
+    typeof sanityArticle.featuredImage === 'object' &&
+    typeof sanityArticle.featuredImage.alt === 'string' &&
+    sanityArticle.featuredImage.alt.trim()
+      ? sanityArticle.featuredImage.alt
+      : sanityArticle.title;
+  return { node: { sourceUrl, altText } };
 }
 
 // Normalize Sanity article to unified format
 export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArticle {
   // Convert Portable Text content to HTML string
   const contentHtml = sanityArticle.content ? convertPortableTextToHtml(sanityArticle.content) : '';
-  
-  // Convert Sanity categories to WordPress format
-  const categories = sanityArticle.categories ? {
-    nodes: sanityArticle.categories.map(cat => ({
-      name: cat.name,
-      slug: cat.slug.current,
-    }))
-  } : undefined;
+  const categories = mapSafeSanityCategories(sanityArticle.categories);
+  const tags = mapSafeSanityTags(sanityArticle.tags);
+  const author = mapSafeSanityAuthor(sanityArticle.author);
+  const featuredImage = mapSafeSanityFeaturedImage(sanityArticle);
 
-  // Convert Sanity tags to WordPress format
-  const tags = sanityArticle.tags ? {
-    nodes: sanityArticle.tags.map(tag => ({
-      name: tag,
-      slug: tag.toLowerCase().replace(/\s+/g, '-'),
-    }))
-  } : undefined;
-
-  // Convert Sanity author to WordPress format
-  const author = sanityArticle.author ? {
-    node: {
-      name: sanityArticle.author.name,
-    }
-  } : undefined;
-
-  // Convert Sanity featured image to WordPress format
-  const featuredImage = sanityArticle.featuredImage ? {
-    node: {
-      sourceUrl: sanityArticle.externalImageUrl || sanityArticle.featuredImage.asset.url,
-      altText: sanityArticle.featuredImage.alt || sanityArticle.title,
-    }
-  } : undefined;
+  const readingTimeMinutes =
+    typeof sanityArticle.wordCount === 'number' && sanityArticle.wordCount > 0
+      ? Math.max(1, Math.ceil(sanityArticle.wordCount / 200))
+      : undefined;
 
   return {
     id: sanityArticle._id,
@@ -98,6 +126,7 @@ export function normalizeSanityArticle(sanityArticle: SanityArticle): UnifiedArt
     slug: sanityArticle.slug.current,
     excerpt: sanityArticle.excerpt,
     content: contentHtml,
+    readingTimeMinutes,
     date: sanityArticle.publishedAt,
     author,
     featuredImage,
@@ -182,46 +211,6 @@ export function convertPortableTextToHtml(blocks: any[]): string {
     
     return '';
   }).join('');
-}
-
-// Deduplicate articles from WordPress and Sanity
-export function deduplicateArticles(wordpressArticles: Post[], sanityArticles: SanityArticle[]): UnifiedArticle[] {
-  const normalizedWordPress = wordpressArticles.map(normalizeWordPressArticle);
-  const normalizedSanity = sanityArticles.map(normalizeSanityArticle);
-  
-  // Create a map to track articles by slug
-  const articleMap = new Map<string, UnifiedArticle>();
-  
-  // Add WordPress articles first (they have priority)
-  normalizedWordPress.forEach(article => {
-    articleMap.set(article.slug, article);
-  });
-  
-  // Add Sanity articles, but only if they don't conflict with WordPress articles
-  normalizedSanity.forEach(article => {
-    if (!articleMap.has(article.slug)) {
-      articleMap.set(article.slug, article);
-    } else {
-      // If there's a conflict, check if the Sanity article is newer
-      const existing = articleMap.get(article.slug)!;
-      const existingDate = new Date(existing.updatedAt || existing.date);
-      const sanityDate = new Date(article.updatedAt || article.date);
-      
-      if (sanityDate > existingDate) {
-        articleMap.set(article.slug, article);
-      }
-    }
-  });
-  
-  // Convert map back to array and sort by date (newest first)
-  const deduplicatedArticles = Array.from(articleMap.values());
-  deduplicatedArticles.sort((a, b) => {
-    const dateA = new Date(a.date);
-    const dateB = new Date(b.date);
-    return dateB.getTime() - dateA.getTime();
-  });
-  
-  return deduplicatedArticles;
 }
 
 // Get unique categories from all articles

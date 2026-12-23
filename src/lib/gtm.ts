@@ -2,20 +2,43 @@
 
 declare global {
   interface Window {
-    dataLayer: Record<string, unknown>[];
+    dataLayer: unknown[];
   }
+}
+
+function isClientAnalyticsAllowed(): boolean {
+  if (typeof window === 'undefined') return false;
+  const buildEnv = (process.env.JVS_BUILD_VERCEL_ENV || '').trim().toLowerCase();
+  const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
+  const known = ['production', 'development'];
+  if (buildEnv === 'preview' || (buildEnv && !known.includes(buildEnv))) {
+    return false;
+  }
+  if (publicEnv === 'preview' || (publicEnv && !known.includes(publicEnv))) {
+    return false;
+  }
+  if (buildEnv && publicEnv && buildEnv !== publicEnv) {
+    return false;
+  }
+  if (process.env.JVS_BUILD_IS_HOSTED === '1' && !buildEnv && !publicEnv) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.jvsAnalytics === 'disabled') {
+    return false;
+  }
+  return true;
 }
 
 // Initialize dataLayer if it doesn't exist
 export const initDataLayer = () => {
-  if (typeof window !== 'undefined') {
+  if (isClientAnalyticsAllowed()) {
     window.dataLayer = window.dataLayer || [];
   }
 };
 
 // Push event to dataLayer
 export const pushToDataLayer = (event: Record<string, unknown>) => {
-  if (typeof window !== 'undefined') {
+  if (isClientAnalyticsAllowed()) {
     window.dataLayer = window.dataLayer || [];
     window.dataLayer.push(event);
   }

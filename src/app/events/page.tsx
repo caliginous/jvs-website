@@ -1,7 +1,7 @@
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import TesseraEventCard from '@/components/TesseraEventCard';
-import { fetchTesseraEvents } from '@/lib/tessera-api';
+import { computeNumericSlugCollisionIds, fetchTesseraEvents } from '@/lib/tessera-api';
 import type { TesseraEvent } from '@/lib/types';
 
 // Revalidate events page every hour
@@ -26,6 +26,8 @@ async function getEvents(): Promise<TesseraEvent[]> {
 
 export default async function EventsPage() {
   const allEvents = await getEvents();
+  // Compute numeric slug collisions against the complete feed BEFORE splitting into upcoming/past.
+  const collisionIds = computeNumericSlugCollisionIds(allEvents);
 
   // Separate upcoming and past events
   const upcomingEvents = allEvents.filter((event: TesseraEvent) => 
@@ -38,7 +40,8 @@ export default async function EventsPage() {
     // Get the actual date for comparison (use nextDate or first date from dates array)
     const getEventDate = (event: TesseraEvent) => {
       if (event.nextDate) return new Date(event.nextDate);
-      if (event.dates && event.dates.length > 0) return new Date(event.dates[0].date);
+      const firstDate = event.dates?.[0]?.date;
+      if (firstDate) return new Date(firstDate);
       return new Date(0); // Fallback for events with no date
     };
     
@@ -72,7 +75,11 @@ export default async function EventsPage() {
           {upcomingEvents.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {upcomingEvents.map((event: TesseraEvent) => (
-                <TesseraEventCard key={event.id} event={event} />
+                <TesseraEventCard
+                  key={event.id}
+                  event={event}
+                  hasSlugCollision={collisionIds.has(event.id)}
+                />
               ))}
             </div>
           ) : (
@@ -86,7 +93,11 @@ export default async function EventsPage() {
           {pastEvents.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {pastEvents.map((event: TesseraEvent) => (
-                <TesseraEventCard key={event.id} event={event} />
+                <TesseraEventCard
+                  key={event.id}
+                  event={event}
+                  hasSlugCollision={collisionIds.has(event.id)}
+                />
               ))}
             </div>
           ) : (

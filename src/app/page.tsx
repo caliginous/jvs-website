@@ -2,7 +2,7 @@ import { Suspense } from 'react';
 import { getSanityArticlesCached } from '@/lib/articles/clients/sanity';
 import { normalizeSanityArticle, type UnifiedArticle } from '@/lib/articles/dedupe';
 import { getSanityRecipes } from '@/lib/recipes/clients/sanity';
-import { fetchTesseraEvents } from '@/lib/tessera-api';
+import { computeNumericSlugCollisionIds, fetchTesseraEvents } from '@/lib/tessera-api';
 import type { Post, Recipe, TesseraEvent } from '@/lib/types';
 import ArticleCard from '@/components/ArticleCard';
 import TesseraEventCard from '@/components/TesseraEventCard';
@@ -11,6 +11,7 @@ import QuickNav from '@/components/QuickNav';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { decodeHtmlEntities } from '@/lib/utils';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import Link from 'next/link';
 
 // Fetch homepage articles from Sanity and return latest 3
@@ -71,22 +72,34 @@ async function getHomepageSettingsFromSanity() {
 const getAboutFromSettings = (s: any) => ({ title: s?.aboutSectionTitle, content: s?.aboutSectionContent });
 
 // Fetch upcoming events from Tessera API at build time
-async function getUpcomingEvents(): Promise<TesseraEvent[]> {
+async function getUpcomingEvents(): Promise<{
+  events: TesseraEvent[];
+  collisionIds: Set<number>;
+}> {
   try {
     const allEvents = await fetchTesseraEvents();
-    
-    // Filter to only show upcoming events
+    // Compute numeric slug collisions against the complete feed BEFORE filtering or slicing.
+    const collisionIds = computeNumericSlugCollisionIds(allEvents);
+
+    // Filter to only show upcoming events. Drop events whose nextDate is null
+    // (no future dates) so the homepage never tries to render them.
+    const now = new Date();
     const upcomingEvents = allEvents.filter((event: TesseraEvent) => {
-      const eventDate = new Date(event.nextDate);
-      const now = new Date();
-      return eventDate > now;
+      if (!event.nextDate) return false;
+      return new Date(event.nextDate) > now;
     });
 
     // Return only the first 3 upcoming events
-    return upcomingEvents.slice(0, 3);
+    return {
+      events: upcomingEvents.slice(0, 3),
+      collisionIds,
+    };
   } catch (error) {
     console.error('Error fetching events from Tessera API:', error);
-    return [];
+    return {
+      events: [],
+      collisionIds: new Set<number>(),
+    };
   }
 }
 
@@ -134,12 +147,13 @@ async function getHomepageSettings() {
 }
 
 export default async function HomePage() {
-  const [articles, events, homepageSettings, recipes] = await Promise.all([
+  const [articles, eventsData, homepageSettings, recipes] = await Promise.all([
     getHomepageArticles(),
     getUpcomingEvents(),
     getHomepageSettingsFromSanity(),
     getLatestRecipes(),
   ]);
+  const { events, collisionIds } = eventsData;
 
   console.log('🔍 [HOMEPAGE] All data received:');
   console.log('🔍 [HOMEPAGE] homepageSettings:', homepageSettings);
@@ -190,7 +204,7 @@ export default async function HomePage() {
               {/* Description */}
               <div className="text-xl md:text-2xl mb-8 max-w-3xl mx-auto">
                 {heroSubtitle && (
-                  <div dangerouslySetInnerHTML={{ __html: heroSubtitle }} />
+                  <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(heroSubtitle) }} />
                 )}
               </div>
             </div>
@@ -227,7 +241,11 @@ export default async function HomePage() {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
               {events.map((event) => (
-                <TesseraEventCard key={event.id} event={event} />
+                <TesseraEventCard
+                  key={event.id}
+                  event={event}
+                  hasSlugCollision={collisionIds.has(event.id)}
+                />
               ))}
             </div>
           </div>
@@ -289,7 +307,7 @@ export default async function HomePage() {
               className="text-lg text-neutral-700 mb-8 prose prose-lg mx-auto"
             >
               {aboutSectionContent ? (
-                <div dangerouslySetInnerHTML={{ __html: aboutSectionContent }} />
+                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(aboutSectionContent) }} />
               ) : (
                 <p>We are a community dedicated to exploring the intersection of Jewish values and veganism. Through events, education, and advocacy, we promote ethical eating, environmental stewardship, and compassionate living in line with Jewish traditions.</p>
               )}

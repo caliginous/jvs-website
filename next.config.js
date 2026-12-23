@@ -1,24 +1,54 @@
 /** @type {import('next').NextConfig} */
+const resolvedSiteUrl =
+  process.env.NEXT_PUBLIC_SITE_URL
+  || (process.env.NEXT_PUBLIC_VERCEL_URL
+    ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}`
+    : undefined);
+
+function resolveBuildVercelEnv() {
+  const serverEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
+  const publicEnv = (process.env.NEXT_PUBLIC_VERCEL_ENV || '').trim().toLowerCase();
+  const known = new Set(['production', 'preview', 'development']);
+  if (serverEnv && !known.has(serverEnv)) return 'unknown';
+  if (publicEnv && !known.has(publicEnv)) return 'unknown';
+  if (serverEnv && publicEnv && serverEnv !== publicEnv) return 'unknown';
+  if (serverEnv) return serverEnv;
+  // Never promote a hosted build to production solely from NEXT_PUBLIC_VERCEL_ENV.
+  if (process.env.VERCEL === '1') return 'unknown';
+  if (publicEnv === 'preview') return 'preview';
+  return '';
+}
+
+const resolvedBuildVercelEnv = resolveBuildVercelEnv();
+const resolvedBuildIsHosted = process.env.VERCEL === '1' ? '1' : '';
+
 const nextConfig = {
-  // Remove static export to allow dynamic features
   trailingSlash: false,
   images: {
-    unoptimized: true,
     remotePatterns: [
       { protocol: 'https', hostname: '**.vercel-storage.com' },
       { protocol: 'https', hostname: 'cdn.sanity.io' },
       { protocol: 'https', hostname: '**.sanity.io' },
       { protocol: 'https', hostname: '**.jvs.org.uk' },
+      { protocol: 'https', hostname: 'tickets.jvs.org.uk' },
+      { protocol: 'https', hostname: 'backend.jvs.org.uk' },
+      { protocol: 'https', hostname: 'secure.gravatar.com' },
+      { protocol: 'https', hostname: 'i0.wp.com' },
     ],
   },
+  // Surface lint + type errors in CI when CI=1, so broken builds don't ship.
+  // Set `SKIP_BUILD_CHECKS=1` locally if you need to iterate quickly.
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: process.env.SKIP_BUILD_CHECKS === '1',
   },
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: process.env.SKIP_BUILD_CHECKS === '1',
   },
   env: {
-    NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_VERCEL_URL ? `https://${process.env.NEXT_PUBLIC_VERCEL_URL}` : undefined,
+    NEXT_PUBLIC_SITE_URL: resolvedSiteUrl,
+    NEXT_PUBLIC_VERCEL_ENV: resolvedBuildVercelEnv,
+    JVS_BUILD_VERCEL_ENV: resolvedBuildVercelEnv,
+    JVS_BUILD_IS_HOSTED: resolvedBuildIsHosted,
   },
 };
 
@@ -77,10 +107,13 @@ module.exports = {
         destination: '/recipes/?tag=:path*',
         permanent: true,
       },
-      // Legacy magazine slugs that used "jvs-mag-online-..." -> normalize to current slug
+      // Legacy magazine slugs "jvs-mag-online-..." -> "jvs-mag-...".
+      // A source that ends in "/" never matches while trailingSlash is false,
+      // because Next strips the slash first. path-to-regexp 6.3 also rejects
+      // ":rest*" in this position.
       {
-        source: '/magazine/jvs-mag-online-:rest*/',
-        destination: '/magazine/jvs-mag-:rest*/',
+        source: '/magazine/jvs-mag-online-:rest',
+        destination: '/magazine/jvs-mag-:rest',
         permanent: true,
       },
       {

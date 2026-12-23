@@ -2,6 +2,7 @@ import { Recipe } from '@/lib/types';
 import RecipeClient from './RecipeClient';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import { isPreviewOrRestrictedEnvironment } from '@/lib/envPolicy';
 import { getSanityRecipes, getSanityRecipesByCategory, getSanityRecipesByTag, searchSanityRecipes } from '@/lib/recipes/clients/sanity';
 import { normalizeSanityRecipe } from '@/lib/recipes/dedupe';
 
@@ -63,7 +64,7 @@ export default async function RecipesPage({ searchParams }: { searchParams?: { q
   });
 
   // Fallback to API route if direct Sanity read produced no results
-  if (!recipes || recipes.length === 0) {
+  if ((!recipes || recipes.length === 0) && !isPreviewOrRestrictedEnvironment()) {
     try {
       const origin = process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app';
       const res = await fetch(`${origin}/api/recipes`, { next: { revalidate: 60 } });
@@ -106,6 +107,6 @@ export default async function RecipesPage({ searchParams }: { searchParams?: { q
   );
 } 
 
-// Ensure this page renders on-demand so runtime fallbacks and API data are used
-export const dynamic = 'force-dynamic';
-export const revalidate = 0;
+// ISR with tag-based invalidation — /api/revalidate-recipes busts both the tag
+// and this path on Sanity changes, so there's no need for `force-dynamic`.
+export const revalidate = 3600;

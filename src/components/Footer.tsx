@@ -4,15 +4,32 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useState, useRef } from 'react';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
+import {
+  NEWSLETTER_ACCEPTED_MESSAGE,
+  NEWSLETTER_FAILURE_MESSAGE,
+  NEWSLETTER_UNCERTAIN_MESSAGE,
+  NewsletterAudienceKey,
+  parseNewsletterApiResponse,
+} from '@/lib/newsletterOutcome';
 
 export default function Footer() {
   const [email, setEmail] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error' | 'already_subscribed'>('idle');
+  const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'partial' | 'error'>('idle');
+  const [statusMessage, setStatusMessage] = useState('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
   const [subscribeNewsletter, setSubscribeNewsletter] = useState(true);
   const [subscribeEvents, setSubscribeEvents] = useState(true);
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   const handleTurnstileSuccess = (token: string) => {
     setTurnstileToken(token);
@@ -24,24 +41,37 @@ export default function Footer() {
 
   const handleNewsletterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
+    if (submittingRef.current) {
+      return;
+    }
+
     if (!email || !email.includes('@')) {
       setSubmitStatus('error');
+      setStatusMessage('Please enter a valid email address.');
       return;
     }
 
     if (!turnstileToken) {
       setSubmitStatus('error');
+      setStatusMessage('Please complete the security verification and try again.');
       return;
     }
 
     if (!subscribeNewsletter && !subscribeEvents) {
       setSubmitStatus('error');
+      setStatusMessage('Please select at least one mailing list.');
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setStatusMessage('');
+
+    const submittedAudiences: NewsletterAudienceKey[] = [];
+    if (subscribeNewsletter) submittedAudiences.push('newsletter');
+    if (subscribeEvents) submittedAudiences.push('events');
 
     try {
       const response = await fetch('/api/newsletter', {
@@ -49,35 +79,42 @@ export default function Footer() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ 
-          email, 
+        body: JSON.stringify({
+          email,
           turnstileToken,
           subscribeNewsletter,
           subscribeEvents
         }),
       });
 
-      const data = await response.json();
+      const raw = await response.json().catch(() => null);
+      const parsed = parseNewsletterApiResponse(raw, response.status, submittedAudiences);
 
-      if (response.ok) {
-        if (data.message.includes('already subscribed')) {
-          setSubmitStatus('already_subscribed');
-        } else {
-          setSubmitStatus('success');
-          setEmail(''); // Clear the form
-        }
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
-      } else {
+      if (parsed?.outcome === 'accepted') {
+        setSubmitStatus('success');
+        setStatusMessage(parsed.message);
+        setEmail('');
+      } else if (parsed?.outcome === 'partial') {
+        setSubmitStatus('partial');
+        setStatusMessage(parsed.message);
+        // Keep email and only leave unresolved audience(s) selected for safe retry.
+        setSubscribeNewsletter(parsed.failedAudiences.includes('newsletter'));
+        setSubscribeEvents(parsed.failedAudiences.includes('events'));
+      } else if (parsed) {
         setSubmitStatus('error');
+        setStatusMessage(parsed.message);
+      } else {
+        // Malformed or contradictory server response after dispatch: do not clear email or change selections.
+        setSubmitStatus('error');
+        setStatusMessage(NEWSLETTER_UNCERTAIN_MESSAGE);
       }
-    } catch (error) {
-      console.error('Newsletter subscription error:', error);
+    } catch {
+      // Browser network failure after dispatch: outcome cannot be confirmed.
       setSubmitStatus('error');
+      setStatusMessage(NEWSLETTER_UNCERTAIN_MESSAGE);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -200,16 +237,23 @@ export default function Footer() {
               </div>
 
               <div className="flex justify-center">
-                <Turnstile
-                  ref={turnstileRef}
-                  siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
-                  onSuccess={handleTurnstileSuccess}
-                  onError={handleTurnstileError}
-                  options={{
-                    theme: 'dark',
-                    size: 'compact'
-                  }}
-                />
+                {getClientTurnstileSiteKey() ? (
+                  <Turnstile
+                    ref={turnstileRef}
+                    siteKey={getClientTurnstileSiteKey()}
+                    onSuccess={handleTurnstileSuccess}
+                    onError={handleTurnstileError}
+                    onExpire={handleTurnstileError}
+                    options={{
+                      theme: 'dark',
+                      size: 'compact'
+                    }}
+                  />
+                ) : (
+                  <p className="text-xs text-amber-300 text-center" role="alert">
+                    Security verification is unavailable in this environment.
+                  </p>
+                )}
               </div>
               <button
                 type="submit"
@@ -221,13 +265,19 @@ export default function Footer() {
               
               {/* Status Messages */}
               {submitStatus === 'success' && (
-                <p className="text-green-400 text-sm">✓ Please check your email to confirm your subscription.</p>
+                <p role="status" aria-live="polite" className="text-green-400 text-sm">
+                  ✓ {statusMessage || NEWSLETTER_ACCEPTED_MESSAGE}
+                </p>
               )}
-              {submitStatus === 'already_subscribed' && (
-                <p className="text-yellow-400 text-sm">✓ You&apos;re already subscribed to our mailing lists!</p>
+              {submitStatus === 'partial' && (
+                <p role="alert" aria-live="assertive" className="text-yellow-400 text-sm">
+                  {statusMessage}
+                </p>
               )}
               {submitStatus === 'error' && (
-                <p className="text-red-400 text-sm">✗ Please enter a valid email address.</p>
+                <p role="alert" aria-live="assertive" className="text-red-400 text-sm">
+                  ✗ {statusMessage || NEWSLETTER_FAILURE_MESSAGE}
+                </p>
               )}
             </form>
           </div>

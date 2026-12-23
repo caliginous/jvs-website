@@ -1,5 +1,6 @@
 import { createClient } from '@sanity/client';
 import { unstable_cache } from 'next/cache';
+import { getSanityApiToken, isPreviewOrRestrictedEnvironment, isSanityMutationAllowed } from '@/lib/envPolicy';
 
 // Lazily create a Sanity client at runtime so env is read per-request (avoids build-time inlining)
 function getSanityClient() {
@@ -8,12 +9,14 @@ function getSanityClient() {
   if (!projectId || !dataset) {
     return null;
   }
+  const token = getSanityApiToken();
   return createClient({
     projectId,
     dataset,
     apiVersion: '2024-01-01',
-    useCdn: false,
-    token: process.env.SANITY_API_TOKEN || undefined,
+    useCdn: isPreviewOrRestrictedEnvironment() && !token,
+    perspective: 'published',
+    token,
   });
 }
 
@@ -26,6 +29,12 @@ export interface SanityRecipe {
   content: any[];
   ingredients: string[];
   instructions: string[];
+  components?: Array<{
+    _key?: string;
+    title?: string;
+    ingredients?: string[];
+    instructions?: string[];
+  }>;
   servings?: number;
   preparationTime?: number;
   cookTime?: number;
@@ -48,6 +57,10 @@ export interface SanityRecipe {
 
 // Create a new recipe in Sanity
 export async function createSanityRecipe(recipeData: Omit<SanityRecipe, '_id' | '_type' | 'createdAt' | 'updatedAt'>): Promise<SanityRecipe | null> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe creation disabled in this environment');
+    return null;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');
@@ -130,6 +143,7 @@ export async function getSanityRecipeBySlug(slug: string): Promise<SanityRecipe 
       content,
       ingredients,
       instructions,
+      components,
       servings,
       preparationTime,
       cookTime,
@@ -159,7 +173,7 @@ export async function getSanityRecipesByCategory(category: string): Promise<Sani
     const query = `*[_type == "recipe" && $category in categories] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { category });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { category } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by category:', e);
     return [];
@@ -173,7 +187,7 @@ export async function getSanityRecipesByTag(tag: string): Promise<SanityRecipe[]
     const query = `*[_type == "recipe" && $tag in tags] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { tag });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { tag } as Record<string, unknown>);
   } catch (e) {
     console.error('Error fetching recipes by tag:', e);
     return [];
@@ -187,25 +201,33 @@ export async function searchSanityRecipes(q: string): Promise<SanityRecipe[]> {
     const query = `*[_type == "recipe" && (title match $m || pt::text(ingredients) match $m || pt::text(instructions) match $m)] | order(_createdAt desc) {
       _id, _type, title, slug, content, ingredients, instructions, servings, preparationTime, cookTime, difficulty, categories, tags, featuredImage, externalImageUrl, wpRef, publishedAt, _createdAt, _updatedAt
     }`;
-    return await sanityClient.fetch<SanityRecipe[]>(query, { m: `*${q}*` });
+    return await sanityClient.fetch<SanityRecipe[]>(query as string, { m: `*${q}*` } as Record<string, unknown>);
   } catch (e) {
     console.error('Error searching recipes:', e);
     return [];
   }
 }
 
-// Cached wrappers with tags
-// Avoid caching the entire list; rely on page-level revalidate
-export async function getSanityRecipesCached() {
-  return await getSanityRecipes();
-}
+// Cached wrappers backed by unstable_cache with tags for on-demand revalidation.
+// `/api/revalidate-recipes` calls revalidateTag('recipes') on Sanity changes.
+export const getSanityRecipesCached = unstable_cache(
+  async () => getSanityRecipes(),
+  ['sanity-recipes-all'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
 
-export async function getSanityRecipeBySlugCached(slug: string) {
-  return await getSanityRecipeBySlug(slug);
-}
+export const getSanityRecipeBySlugCached = unstable_cache(
+  async (slug: string) => getSanityRecipeBySlug(slug),
+  ['sanity-recipe-by-slug'],
+  { tags: ['recipes'], revalidate: 3600 }
+);
 
 // Update a recipe in Sanity
 export async function updateSanityRecipe(id: string, updates: Partial<SanityRecipe>): Promise<SanityRecipe | null> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe update disabled in this environment');
+    return null;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');
@@ -222,7 +244,7 @@ export async function updateSanityRecipe(id: string, updates: Partial<SanityReci
       .commit();
 
     console.log('Updated Sanity recipe:', id);
-    return result as SanityRecipe;
+    return result as unknown as SanityRecipe;
   } catch (error) {
     console.error('Error updating Sanity recipe:', error);
     return null;
@@ -231,6 +253,10 @@ export async function updateSanityRecipe(id: string, updates: Partial<SanityReci
 
 // Delete a recipe from Sanity
 export async function deleteSanityRecipe(id: string): Promise<boolean> {
+  if (!isSanityMutationAllowed()) {
+    console.warn('Sanity recipe deletion disabled in this environment');
+    return false;
+  }
   const sanityClient = getSanityClient();
   if (!sanityClient) {
     console.log('Sanity client not available');

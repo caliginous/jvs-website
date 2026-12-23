@@ -4,12 +4,21 @@ import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import type { TesseraEvent } from '@/lib/types';
+import {
+  getTesseraEventPageHref,
+  isValidOccurrenceDate,
+  resolveTesseraDisplayState,
+} from '@/lib/tessera-api';
 
 interface TesseraEventCardProps {
   event: TesseraEvent;
+  hasSlugCollision?: boolean;
 }
 
-export default function TesseraEventCard({ event }: TesseraEventCardProps) {
+export default function TesseraEventCard({
+  event,
+  hasSlugCollision = false,
+}: TesseraEventCardProps) {
   // Get price display text
   const getPriceDisplay = () => {
     if (event.categories.length === 0) {
@@ -35,7 +44,10 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
   // Format date for display (using London timezone for consistency with tickets)
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
-    
+    if (Number.isNaN(date.getTime())) {
+      return 'Date TBC';
+    }
+
     // Use Intl.DateTimeFormat with London timezone to match tickets website
     return new Intl.DateTimeFormat('en-GB', {
       weekday: 'short',
@@ -48,19 +60,28 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
     }).format(date);
   };
 
-  // Get the date to display (use nextDate if available, otherwise use first date from dates array)
-  const getDisplayDate = () => {
-    if (event.nextDate) {
-      return event.nextDate;
-    }
-    
-    // For past events, use the first date from the dates array
-    if (event.dates && event.dates.length > 0) {
-      return event.dates[0].date;
-    }
-    
-    return null;
-  };
+  const displayState = resolveTesseraDisplayState(event, { hasSlugCollision });
+  const displayDate =
+    displayState.cardDisplayDate && isValidOccurrenceDate(displayState.cardDisplayDate)
+      ? displayState.cardDisplayDate
+      : null;
+
+  const { bookingTarget, canJoinWaitlist } = displayState;
+  const markedUnavailable = event.isSoldOut || !event.hasAvailableTickets;
+  const showWaitlistCta = markedUnavailable && canJoinWaitlist;
+  // Never let event.url bypass occurrence disambiguation or eligibility checks.
+  const href = markedUnavailable
+    ? getTesseraEventPageHref(event, { kind: hasSlugCollision ? 'event' : undefined })
+    : bookingTarget.href;
+  const ctaLabel = showWaitlistCta
+    ? 'Sold out — details & waitlist'
+    : markedUnavailable
+      ? 'View details'
+      : bookingTarget.kind === 'event-url' || bookingTarget.kind === 'booking'
+        ? 'Get Tickets'
+        : bookingTarget.kind === 'chooser'
+          ? 'Choose date'
+          : 'View details';
 
   return (
     <div className="bg-white rounded-lg shadow-lg overflow-hidden hover:shadow-xl transition-shadow duration-300 h-full flex flex-col">
@@ -99,25 +120,20 @@ export default function TesseraEventCard({ event }: TesseraEventCardProps) {
 
         {/* Event Date */}
         <p className="text-sm text-gray-600 mb-4 flex-shrink-0">
-          {getDisplayDate() ? formatDate(getDisplayDate()) : 'Date TBC'}
+          {displayDate ? formatDate(displayDate) : 'Date TBC'}
         </p>
 
-        {/* Get Tickets Button - Push to bottom */}
+        {/* CTA: sold-out still links to this site&apos;s event page (then waitlist on tickets) */}
         <div className="mt-auto">
           <Link
-            href={event.url || `https://tickets.jvs.org.uk/booking/${event.dates?.[0]?.id || event.id}`}
-            className="block w-full"
+            href={href}
+            className={`block w-full py-3 px-4 rounded-lg font-semibold text-sm text-center transition-colors ${
+              showWaitlistCta
+                ? 'bg-[#1f4d1a] hover:bg-[#163814] text-white shadow-md hover:shadow-lg'
+                : 'bg-green-600 hover:bg-green-700 text-white'
+            }`}
           >
-            <button 
-              className={`w-full py-3 px-4 rounded-lg font-semibold text-sm transition-colors ${
-                event.isSoldOut || !event.hasAvailableTickets
-                  ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                  : 'bg-green-600 hover:bg-green-700 text-white'
-              }`}
-              disabled={event.isSoldOut || !event.hasAvailableTickets}
-            >
-              {event.isSoldOut ? 'Sold Out' : 'Get Tickets'}
-            </button>
+            {ctaLabel}
           </Link>
         </div>
       </div>

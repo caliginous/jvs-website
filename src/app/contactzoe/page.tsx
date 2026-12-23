@@ -4,6 +4,14 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
+import {
+  isAcceptedEnquiryResponse,
+  resolveEnquiryErrorMessage,
+} from '@/lib/enquiryOutcome';
+
+const DEFAULT_DELIVERY_ERROR =
+  "We couldn't confirm that your message was sent. Please try again or email zoe@jvs.org.uk.";
 
 export default function ContactZoePage() {
   const [formData, setFormData] = useState({
@@ -14,8 +22,17 @@ export default function ContactZoePage() {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -35,14 +52,21 @@ export default function ContactZoePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!turnstileToken) {
-      alert('Please complete the security verification');
+
+    if (submittingRef.current) {
       return;
     }
 
+    if (!turnstileToken) {
+      setSubmitStatus('error');
+      setErrorMessage('Please complete the security verification and try again.');
+      return;
+    }
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setErrorMessage('');
 
     try {
       const response = await fetch('/api/contact-zoe', {
@@ -56,7 +80,9 @@ export default function ContactZoePage() {
         }),
       });
 
-      if (response.ok) {
+      const data = await response.json().catch(() => null);
+
+      if (isAcceptedEnquiryResponse(response.status, data)) {
         setSubmitStatus('success');
         setFormData({
           name: '',
@@ -64,20 +90,18 @@ export default function ContactZoePage() {
           subject: '',
           message: ''
         });
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
       } else {
-        const errorData = await response.json();
-        console.error('Form submission error:', errorData);
         setSubmitStatus('error');
+        setErrorMessage(
+          resolveEnquiryErrorMessage(response.status, data, DEFAULT_DELIVERY_ERROR)
+        );
       }
-    } catch (error) {
-      console.error('Network error:', error);
+    } catch {
       setSubmitStatus('error');
+      setErrorMessage(DEFAULT_DELIVERY_ERROR);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -105,18 +129,27 @@ export default function ContactZoePage() {
             <h2 className="text-2xl font-bold text-gray-900 mb-6">Send Zoe a Message</h2>
             
             {submitStatus === 'success' && (
-              <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6">
+              <div
+                role="status"
+                aria-live="polite"
+                className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6"
+              >
                 Thank you for your message! Zoe will get back to you soon.
               </div>
             )}
 
             {submitStatus === 'error' && (
-              <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6">
-                Sorry, there was an error sending your message. Please try again or contact Zoe directly at zoe@jvs.org.uk.
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6"
+              >
+                {errorMessage || DEFAULT_DELIVERY_ERROR}
               </div>
             )}
             
             <form onSubmit={handleSubmit} className="space-y-6">
+              <fieldset disabled={isSubmitting} className="space-y-6">
               <div>
                 <label htmlFor="name" className="block text-sm font-medium text-gray-700 mb-2">
                   Name
@@ -127,7 +160,7 @@ export default function ContactZoePage() {
                   name="name"
                   value={formData.name}
                   onChange={handleInputChange}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -142,7 +175,7 @@ export default function ContactZoePage() {
                   name="email"
                   value={formData.email}
                   onChange={handleInputChange}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -158,7 +191,7 @@ export default function ContactZoePage() {
                   value={formData.subject}
                   onChange={handleInputChange}
                   placeholder="e.g., Event question, Ticket issue, Volunteering opportunity"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -173,23 +206,31 @@ export default function ContactZoePage() {
                   value={formData.message}
                   onChange={handleInputChange}
                   rows={6}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   required
                 ></textarea>
               </div>
+              </fieldset>
 
               {/* Cloudflare Turnstile */}
               <div className="flex justify-center">
-                <Turnstile
-                  ref={turnstileRef}
-                  siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
-                  onSuccess={handleTurnstileSuccess}
-                  onError={handleTurnstileError}
-                  options={{
-                    theme: 'light',
-                    size: 'normal'
-                  }}
-                />
+                {getClientTurnstileSiteKey() ? (
+                  <Turnstile
+                    ref={turnstileRef}
+                    siteKey={getClientTurnstileSiteKey()}
+                    onSuccess={handleTurnstileSuccess}
+                    onError={handleTurnstileError}
+                    onExpire={handleTurnstileError}
+                    options={{
+                      theme: 'light',
+                      size: 'normal'
+                    }}
+                  />
+                ) : (
+                  <p className="text-sm text-amber-700" role="alert">
+                    Security verification is unavailable in this environment.
+                  </p>
+                )}
               </div>
 
               <button

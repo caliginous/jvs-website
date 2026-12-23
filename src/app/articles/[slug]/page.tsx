@@ -4,14 +4,23 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import Link from 'next/link';
 import { getSanityArticleBySlugCached } from '@/lib/articles/clients/sanity';
-import { convertPortableTextToHtml } from '@/lib/articles/dedupe';
+import { shouldBlockIndexing } from '@/lib/envPolicy';
+import {
+  convertPortableTextToHtml,
+  mapSafeSanityAuthor,
+  mapSafeSanityCategories,
+  mapSafeSanityFeaturedImage,
+  mapSafeSanityTags,
+} from '@/lib/articles/dedupe';
 import ArticleActionButtons from './ArticleActionButtons';
 import BackNavigation from '@/components/BackNavigation';
 import type { Post } from '@/lib/types';
 import PortableTextRenderer from '@/components/PortableTextRenderer';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
-// For static generation
-export const dynamic = 'force-dynamic';
+// ISR with on-demand invalidation. Changes in Sanity hit /api/revalidate-articles
+// which revalidates the tag + this path; otherwise the page refreshes hourly.
+export const revalidate = 3600;
 
 // Helper function to format date
 function formatDate(dateString: string): string {
@@ -30,35 +39,29 @@ function stripHtml(html: string): string {
 }
 
 async function getArticle(slug: string): Promise<Post | null> {
-  try {
-    // Sanity first
-    const sanity = await getSanityArticleBySlugCached(slug);
-    if (sanity) {
-      const contentHtml = convertPortableTextToHtml(sanity.content || []);
-      const mapped: Post = {
-        id: sanity._id,
-        title: sanity.title,
-        slug: sanity.slug.current,
-        excerpt: sanity.excerpt,
-        content: contentHtml,
-        date: sanity.publishedAt,
-        author: sanity.author ? { node: { name: sanity.author.name } } : undefined,
-        featuredImage: (sanity.featuredImage || (sanity as any).externalImageUrl)
-          ? { node: { sourceUrl: (sanity as any).externalImageUrl || sanity.featuredImage?.asset?.url, altText: sanity.featuredImage?.alt || sanity.title } }
-          : undefined,
-        categories: sanity.categories ? { nodes: sanity.categories.map((c: any) => ({ name: c.name, slug: c.slug.current })) } : undefined,
-        tags: sanity.tags ? { nodes: sanity.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) } : undefined,
-      };
-      console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
-      return mapped;
-    }
-
-    console.log(`❌ [ARTICLE] Article not found: ${slug}`);
-    return null;
-  } catch (error) {
-    console.error('❌ [ARTICLE] Error fetching article:', error);
-    return null;
+  // Let transient CMS failures propagate to the error boundary so outages are
+  // never converted into a cached or user-facing 404. Genuine absence returns null.
+  const sanity = await getSanityArticleBySlugCached(slug);
+  if (sanity) {
+    const contentHtml = convertPortableTextToHtml(sanity.content || []);
+    const mapped: Post = {
+      id: sanity._id,
+      title: sanity.title,
+      slug: sanity.slug.current,
+      excerpt: sanity.excerpt,
+      content: contentHtml,
+      date: sanity.publishedAt,
+      author: mapSafeSanityAuthor(sanity.author),
+      featuredImage: mapSafeSanityFeaturedImage(sanity),
+      categories: mapSafeSanityCategories(sanity.categories),
+      tags: mapSafeSanityTags(sanity.tags),
+    };
+    console.log(`✅ [ARTICLE] Sanity article fetched: ${mapped.title}`);
+    return mapped;
   }
+
+  console.log(`❌ [ARTICLE] Article not found: ${slug}`);
+  return null;
 }
 
 // Generate static params for all article slugs
@@ -73,11 +76,18 @@ interface ArticlePageProps {
 
 export async function generateMetadata({ params }: ArticlePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const sanity = await getSanityArticleBySlugCached(slug);
+  let sanity: Awaited<ReturnType<typeof getSanityArticleBySlugCached>> = null;
+  try {
+    sanity = await getSanityArticleBySlugCached(slug);
+  } catch {
+    return { title: 'Article' };
+  }
   const title = sanity?.seo?.metaTitle || sanity?.title || 'Article';
   const description = sanity?.seo?.metaDescription || sanity?.excerpt || '';
   const ogImage = sanity?.seo?.ogImageUrl || sanity?.externalImageUrl || sanity?.featuredImage?.asset?.url;
-  const url = `${process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app'}/articles/${slug}`;
+  const blockIndexing = shouldBlockIndexing();
+  const baseUrl = blockIndexing ? '' : (process.env.NEXT_PUBLIC_SITE_URL || 'https://jvs-vercel.vercel.app');
+  const url = baseUrl ? `${baseUrl}/articles/${slug}` : undefined;
 
   return {
     title,
@@ -85,7 +95,7 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
     openGraph: {
       title,
       description,
-      url,
+      ...(url ? { url } : {}),
       type: 'article',
       images: ogImage ? [{ url: ogImage }] : undefined,
     },
@@ -95,7 +105,11 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
       description,
       images: ogImage ? [ogImage] : undefined,
     },
-    alternates: { canonical: url },
+    ...(blockIndexing
+      ? { robots: { index: false, follow: false } }
+      : url
+        ? { alternates: { canonical: url } }
+        : {}),
   };
 }
 
@@ -187,7 +201,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
             {article.content ? (
               <div
                 className="content-links text-neutral-800 leading-relaxed [&_a]:text-accent-sky [&_a]:underline [&_a]:decoration-accent-sky [&_a]:decoration-2 [&_a:hover]:text-primary-500 [&_a:hover]:decoration-primary-500 [&_a]:transition-colors [&_a]:duration-200"
-                dangerouslySetInnerHTML={{ __html: article.content }}
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(article.content) }}
               />
             ) : (
               // If we ever pass Portable Text instead of HTML, render it fully

@@ -20,7 +20,8 @@ interface Magazine {
 
 export default function MagazineDetailPage() {
   const params = useParams();
-  const id = (params.id as string)
+  const rawId = typeof params?.id === 'string' ? params.id : Array.isArray(params?.id) ? params.id[0] : '';
+  const id = rawId
     .replace('jvs-mag-online-', 'jvs-mag-')
     .replace('magonline', 'mag-')
     .replace('online', '')

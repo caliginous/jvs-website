@@ -1,33 +1,50 @@
 import { redirect } from 'next/navigation';
-import { fetchTesseraEventById } from '@/lib/tessera-api';
-
-async function getEvent(id: string) {
-  try {
-    const eventId = parseInt(id);
-    if (isNaN(eventId)) {
-      return null;
-    }
-    
-    return await fetchTesseraEventById(eventId);
-  } catch (error) {
-    console.error('Error fetching event:', error);
-    return null;
-  }
-}
+import {
+  getTesseraEventPageHref,
+  resolveTesseraDisplayState,
+  resolveTesseraEventTargetFromPathSegment,
+} from '@/lib/tessera-api';
 
 interface TicketPageProps {
   params: Promise<{ slug: string }>;
+  searchParams?: Promise<{ date?: string | string[]; kind?: string | string[] }>;
 }
 
-export default async function TicketPage({ params }: TicketPageProps) {
+export default async function TicketPage({ params, searchParams }: TicketPageProps) {
   const { slug } = await params;
-  const event = await getEvent(slug);
+  const query = searchParams ? await searchParams : {};
+  const resolved = await resolveTesseraEventTargetFromPathSegment(slug, {
+    date: query.date ?? null,
+    kind: query.kind ?? null,
+  });
 
-  if (!event) {
-    // If event not found, redirect to events page
+  if (!resolved) {
     redirect('/events');
   }
 
-  // Redirect to the tickets.jvs.org.uk subdomain for ticket purchase
-  redirect(`https://tickets.jvs.org.uk/booking/${event.id}`);
-} 
+  if (resolved.ambiguous) {
+    redirect(`/events/${encodeURIComponent(slug)}`);
+  }
+
+  const { event, requestedDateId, hasSlugCollision } = resolved;
+  const kindOpt = hasSlugCollision ? ('event' as const) : undefined;
+  const displayState = resolveTesseraDisplayState(event, {
+    requestedDateId,
+    hasSlugCollision,
+  });
+
+  if (requestedDateId != null) {
+    if (!displayState.isBookable) {
+      redirect(getTesseraEventPageHref(event, { dateId: requestedDateId, kind: kindOpt }));
+    }
+    if (displayState.requestedOtherDate) {
+      redirect(displayState.bookingTarget.href);
+    }
+  }
+
+  if (event.isSoldOut || !event.hasAvailableTickets) {
+    redirect(getTesseraEventPageHref(event, { dateId: requestedDateId, kind: kindOpt }));
+  }
+
+  redirect(displayState.bookingTarget.href);
+}

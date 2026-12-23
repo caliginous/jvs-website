@@ -1,63 +1,45 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getSanityArticles } from '@/lib/articles/clients/sanity';
+import { NextResponse } from 'next/server';
+import { getSanityArticlesForListOrThrow } from '@/lib/articles/clients/sanity';
+import {
+  mapSafeSanityAuthor,
+  mapSafeSanityCategories,
+  mapSafeSanityFeaturedImage,
+  mapSafeSanityTags,
+} from '@/lib/articles/dedupe';
 import type { Post } from '@/lib/types';
 
-// Fetch articles from Sanity
-async function getSanityArticlesData() {
+export async function GET() {
   try {
-    const articles = await getSanityArticles();
-    console.log(`✅ [ARTICLES API] Total Sanity articles fetched: ${articles.length}`);
-    return articles;
-  } catch (error) {
-    console.error('❌ [ARTICLES API] Error fetching Sanity articles:', error);
-    return [];
-  }
-}
-
-// Main API handler
-export async function GET(request: NextRequest) {
-  try {
-    console.log('🚀 [ARTICLES API] Returning Sanity articles only...');
-    const sanityArticles = await getSanityArticlesData();
-    const finalArticles: Post[] = sanityArticles.map((a: any) => ({
+    const sanityArticles = await getSanityArticlesForListOrThrow();
+    const articles: Post[] = sanityArticles.map((a) => ({
       id: a._id,
       title: a.title,
       slug: a.slug?.current,
       excerpt: a.excerpt,
       content: '',
+      readingTimeMinutes:
+        typeof a.wordCount === 'number' && a.wordCount > 0
+          ? Math.max(1, Math.ceil(a.wordCount / 200))
+          : undefined,
       date: a.publishedAt || a._createdAt,
-      author: a.author ? { node: { name: a.author.name } } : undefined,
-      featuredImage: (a.externalImageUrl || a.featuredImage)
-        ? { node: { sourceUrl: a.externalImageUrl || a.featuredImage?.asset?.url, altText: a.featuredImage?.alt || a.title } }
-        : undefined,
-      categories: Array.isArray(a.categories)
-        ? { nodes: a.categories.map((c: any) => ({ name: c.name, slug: c.slug?.current || c.slug })) }
-        : undefined,
-      tags: Array.isArray(a.tags)
-        ? { nodes: a.tags.map((t: string) => ({ name: t, slug: t.toLowerCase().replace(/\s+/g, '-') })) }
-        : undefined,
+      author: mapSafeSanityAuthor(a.author),
+      featuredImage: mapSafeSanityFeaturedImage(a),
+      categories: mapSafeSanityCategories(a.categories),
+      tags: mapSafeSanityTags(a.tags),
+      source: 'sanity',
     }));
-    
-    // Add source information for debugging
-    const articlesWithSource = finalArticles.map(article => ({
-      ...article,
-      source: article.source || 'wordpress', // Default to wordpress for backward compatibility
-    }));
-    
-    console.log(`🎉 [ARTICLES API] Returning ${articlesWithSource.length} articles (Sanity)`);
-    
-    return NextResponse.json(articlesWithSource, {
+
+    return NextResponse.json(articles, {
       headers: {
         'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
       },
     });
-    
   } catch (error) {
-    console.error('❌ [ARTICLES API] Error in main handler:', error);
-    
+    console.error('❌ [ARTICLES API] Error fetching Sanity articles:', error);
+
     return NextResponse.json(
       { error: 'Failed to fetch articles' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

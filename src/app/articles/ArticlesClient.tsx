@@ -11,7 +11,7 @@ interface ArticlesClientProps {
 }
 
 interface EnhancedArticle extends Post {
-  readingTime: string;
+  readingTime: string | null;
   views: number;
   shares: number;
 }
@@ -52,9 +52,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const currentSearchParams = searchParams ?? new URLSearchParams();
+  const currentPathname = pathname ?? '/articles';
 
-  const [searchTerm, setSearchTerm] = useState<string>(searchParams.get('q') || '');
-  const [selectedCategory, setSelectedCategory] = useState<string>(searchParams.get('category') || '');
+  const [searchTerm, setSearchTerm] = useState<string>(currentSearchParams.get('q') || '');
+  const [selectedCategory, setSelectedCategory] = useState<string>(currentSearchParams.get('category') || '');
   const [displayCount, setDisplayCount] = useState(50); // Increased from 20 to 50
   
   // Debug logging
@@ -92,9 +94,18 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
       return true;
     })
     .map((article) => {
+      const words = article.content
+        ? article.content.replace(/<[^>]*>/g, ' ').trim().split(/\s+/).filter(Boolean).length
+        : 0;
+      const minutes =
+        typeof article.readingTimeMinutes === 'number' && article.readingTimeMinutes > 0
+          ? article.readingTimeMinutes
+          : words > 0
+            ? Math.max(1, Math.ceil(words / 200))
+            : null;
       return {
         ...article,
-        readingTime: `${Math.max(1, Math.ceil((article.content?.length || 0) / 200))} MIN`,
+        readingTime: minutes != null ? `${minutes} MIN` : null,
         views: Math.floor(Math.random() * 100) + 10,
         shares: Math.floor(Math.random() * 20) + 1
       };
@@ -152,11 +163,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
   const hasMoreArticles = displayCount < filteredArticles.length;
 
   const updateUrl = (q: string, category: string) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(currentSearchParams.toString());
     if (q) params.set('q', q); else params.delete('q');
     if (category) params.set('category', category); else params.delete('category');
     const qs = params.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    router.replace(qs ? `${currentPathname}?${qs}` : currentPathname, { scroll: false });
   };
 
   const handleCategoryClick = (category: string) => {
@@ -203,7 +214,7 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
                 placeholder="Search articles..."
                 value={searchTerm}
                 onChange={handleSearchChange}
-                className="w-full px-4 py-3 pl-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                className="w-full px-4 py-3 pl-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent bg-white text-gray-900 placeholder:text-gray-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
               />
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                 <svg className="h-5 w-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -342,9 +353,11 @@ export default function ArticlesClient({ initialArticles }: ArticlesClientProps)
                     <span className="text-sm text-gray-500">
                       {new Date(article.date).toLocaleDateString()}
                     </span>
-                    <span className="text-sm text-gray-500">
-                      {article.readingTime}
-                    </span>
+                    {article.readingTime && (
+                      <span className="text-sm text-gray-500">
+                        {article.readingTime}
+                      </span>
+                    )}
                   </div>
                   
                   {/* Engagement Metrics */}

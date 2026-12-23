@@ -1,52 +1,97 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { sendEmailViaMailgun } from '@/lib/email';
+import { NextRequest, NextResponse } from 'next/server'
+import { sendEmailViaMailgun } from '@/lib/email'
+import { createRequestId, logOperationalEvent } from '@/lib/safeLog'
+import { verifyTurnstile } from '@/lib/turnstile'
 
-export const runtime = 'edge';
+export const runtime = 'edge'
 
-export async function POST(request: NextRequest, { params }: { params: any }) {
+const ROUTE = '/api/contact-zoe'
+const DELIVERY_FAILURE_MESSAGE =
+  "We couldn't confirm that your message was sent. Please try again or email zoe@jvs.org.uk."
+
+function readStringField(body: Record<string, unknown>, key: string): string {
+  const value = body[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+export async function POST(request: NextRequest, _context?: { params?: unknown }) {
+  void _context
+  const requestId = createRequestId()
+
   try {
-    const body = await request.json();
-    const { name, email, subject, message, turnstileToken } = body;
+    let parsed: unknown
+    try {
+      parsed = await request.json()
+    } catch {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'parse_request',
+        outcome: 'invalid_input',
+        requestId,
+      })
+      return NextResponse.json(
+        { outcome: 'invalid_input', error: 'Invalid request body' },
+        { status: 400 },
+      )
+    }
 
-    // Validate required fields
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return NextResponse.json(
+        { outcome: 'invalid_input', error: 'Invalid request body' },
+        { status: 400 },
+      )
+    }
+
+    const body = parsed as Record<string, unknown>
+    const name = readStringField(body, 'name')
+    const email = readStringField(body, 'email')
+    const subject = readStringField(body, 'subject')
+    const message = readStringField(body, 'message')
+    const turnstileToken = readStringField(body, 'turnstileToken')
+
     if (!name || !email || !subject || !message) {
       return NextResponse.json(
-        { error: 'Missing required fields' },
-        { status: 400 }
-      );
+        { outcome: 'invalid_input', error: 'Missing required fields' },
+        { status: 400 },
+      )
     }
 
-    // Validate Turnstile token
     if (!turnstileToken) {
       return NextResponse.json(
-        { error: 'Please complete the security verification' },
-        { status: 400 }
-      );
+        { outcome: 'invalid_input', error: 'Please complete the security verification' },
+        { status: 400 },
+      )
     }
 
-    // Verify Turnstile token with Cloudflare
-    const turnstileResponse = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        secret: process.env.TURNSTILE_SECRET_KEY,
-        response: turnstileToken,
-      }),
-    });
-
-    const turnstileResult = await turnstileResponse.json();
-
-    if (!turnstileResult.success) {
-      console.error('Turnstile verification failed:', turnstileResult);
+    const turnstileVerdict = await verifyTurnstile(turnstileToken)
+    if (turnstileVerdict !== 'ok') {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'turnstile_verify',
+        outcome: turnstileVerdict,
+        requestId,
+      })
+      if (turnstileVerdict === 'misconfigured') {
+        return NextResponse.json(
+          { outcome: 'misconfigured', error: 'Server misconfigured' },
+          { status: 500 },
+        )
+      }
+      if (turnstileVerdict === 'unavailable') {
+        return NextResponse.json(
+          {
+            outcome: 'unavailable',
+            error: 'Security verification is temporarily unavailable. Please try again.',
+          },
+          { status: 503 },
+        )
+      }
       return NextResponse.json(
-        { error: 'Security verification failed. Please try again.' },
-        { status: 400 }
-      );
+        { outcome: 'rejected', error: 'Security verification failed. Please try again.' },
+        { status: 400 },
+      )
     }
 
-    // Create email content
     const emailContent = `
 New Contact Form Submission for Zoe
 
@@ -59,35 +104,51 @@ ${message}
 
 ---
 This message was submitted via the JVS Contact Zoe form.
-    `;
+    `
 
-    // Get environment from request context (Cloudflare Workers)
-    const env = (request as any).cf?.env || (globalThis as any).env;
+    const env = (request as { cf?: { env?: { JVS_SECRETS?: { get: (key: string) => Promise<string | null> } } } }).cf?.env
+      || (globalThis as { env?: { JVS_SECRETS?: { get: (key: string) => Promise<string | null> } } }).env
 
-    // Send email via Mailgun to Zoe
-    const emailResult = await sendEmailViaMailgun({
-      from: name,
-      fromEmail: email,
-      to: 'zoe@jvs.org.uk',
-      subject: `JVS Contact Zoe: ${subject}`,
-      text: emailContent,
-    }, env);
+    const emailResult = await sendEmailViaMailgun(
+      {
+        from: name,
+        fromEmail: email,
+        to: 'zoe@jvs.org.uk',
+        subject: `JVS Contact Zoe: ${subject}`,
+        text: emailContent,
+      },
+      env,
+      { route: ROUTE, requestId },
+    )
 
     if (!emailResult.success) {
-      console.error('Failed to send contact form email to Zoe:', emailResult.error);
-      // Fallback: log the email content for manual sending
-      console.log('CONTACT ZOE ENQUIRY (fallback):', emailContent);
+      if (emailResult.outcome === 'invalid_input') {
+        return NextResponse.json(
+          { outcome: 'invalid_input', error: 'Please check your email address and try again.' },
+          { status: 400 },
+        )
+      }
+      const status = emailResult.outcome === 'rejected' ? 502 : 503
+      return NextResponse.json(
+        { outcome: emailResult.outcome, error: DELIVERY_FAILURE_MESSAGE },
+        { status },
+      )
     }
 
     return NextResponse.json(
-      { message: 'Message sent successfully to Zoe' },
-      { status: 200 }
-    );
-  } catch (error) {
-    console.error('Error processing contact Zoe form:', error);
+      { ok: true, outcome: 'accepted', message: 'Message sent successfully to Zoe' },
+      { status: 200 },
+    )
+  } catch {
+    logOperationalEvent({
+      route: ROUTE,
+      operation: 'handler',
+      outcome: 'internal_error',
+      requestId,
+    })
     return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+      { outcome: 'internal_error', error: 'Internal server error' },
+      { status: 500 },
+    )
   }
 }

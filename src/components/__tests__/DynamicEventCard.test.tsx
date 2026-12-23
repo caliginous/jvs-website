@@ -2,175 +2,103 @@ import React from 'react'
 import { render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import DynamicEventCard from '../DynamicEventCard'
+import type { EventProduct } from '@/lib/types'
 
-// Mock Next.js Link component
 jest.mock('next/link', () => {
   return ({ children, href }: { children: React.ReactNode; href: string }) => {
     return <a href={href}>{children}</a>
   }
 })
 
-const mockEvent = {
-  id: '1',
-  name: 'Test Event',
-  eventDate: '2024-03-15',
-  eventVenue: 'Test Venue',
-  eventPrice: '25',
-  stockQuantity: 10,
+const futureDate = '2027-01-20T19:30:00Z' // 19:30 GMT (Europe/London)
+
+const baseEvent: EventProduct = {
+  id: '7',
+  name: 'Winter Film Screening',
+  price: '12',
+  eventDate: futureDate,
+  eventEndDate: '2027-01-20T22:00:00Z',
+  eventVenue: 'Secret Venue Lane',
+  eventPrice: '12',
+  stockQuantity: 15,
   stockStatus: 'instock',
   purchasable: true,
-  jvsTestField: 'Member: £20, Non-Member: £25',
-  slug: 'test-event',
-  description: 'Test event description',
-  featuredImageUrl: 'https://example.com/image.jpg',
-}
-
-const mockSoldOutEvent = {
-  ...mockEvent,
-  stockQuantity: 0,
-  stockStatus: 'outofstock',
-  purchasable: false,
+  ticketTypes: [
+    { label: 'Member', price: '10', available: true },
+    { label: 'Non-Member', price: '12', available: true },
+  ],
+  featuredImageUrl: 'https://example.com/film.jpg',
+  url: 'https://tickets.jvs.org.uk/events/7',
 }
 
 describe('DynamicEventCard', () => {
-  it('renders event information correctly', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('renders title, price range, London-formatted date, and omits private venue details', () => {
+    render(<DynamicEventCard event={baseEvent} />)
 
-    expect(screen.getByText('Test Event')).toBeInTheDocument()
-    expect(screen.getByText('Test Venue')).toBeInTheDocument()
-    expect(screen.getByText('£25')).toBeInTheDocument()
-    expect(screen.getByText('15th March 2024')).toBeInTheDocument()
+    expect(screen.getByText('Winter Film Screening')).toBeInTheDocument()
+    expect(screen.getByText('£10 - £12')).toBeInTheDocument()
+    expect(screen.getByText(/Wed, 20 Jan 2027/)).toBeInTheDocument()
+    expect(screen.getByText(/19:30/)).toBeInTheDocument()
+    expect(screen.queryByText('Secret Venue Lane')).not.toBeInTheDocument()
   })
 
-  it('shows available status when tickets are available', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('links to event.url and enables Get Tickets when purchasable', () => {
+    render(<DynamicEventCard event={baseEvent} />)
 
-    expect(screen.getByText('Available')).toBeInTheDocument()
-    expect(screen.queryByText('Sold Out')).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button).toBeEnabled()
+    expect(button.closest('a')).toHaveAttribute('href', 'https://tickets.jvs.org.uk/events/7')
   })
 
-  it('shows sold out status when no tickets available', () => {
-    render(<DynamicEventCard event={mockSoldOutEvent} />)
+  it('falls back to /events/{id} when event.url is absent', () => {
+    render(<DynamicEventCard event={{ ...baseEvent, url: undefined }} />)
 
-    expect(screen.getByText('Sold Out')).toBeInTheDocument()
-    expect(screen.queryByText('Available')).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button.closest('a')).toHaveAttribute('href', '/events/7')
   })
 
-  it('renders ticket types when available', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('disables the button and shows Sold Out when stockQuantity is 0', () => {
+    render(<DynamicEventCard event={{ ...baseEvent, stockQuantity: 0, purchasable: false }} />)
 
-    expect(screen.getByText('Member: £20')).toBeInTheDocument()
-    expect(screen.getByText('Non-Member: £25')).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Sold Out' })
+    expect(button).toBeDisabled()
   })
 
-  it('shows "View Details" button for available events', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('disables the button when purchasable is false even with stock remaining', () => {
+    render(<DynamicEventCard event={{ ...baseEvent, purchasable: false }} />)
 
-    const viewDetailsButton = screen.getByRole('link', { name: /view details/i })
-    expect(viewDetailsButton).toBeInTheDocument()
-    expect(viewDetailsButton).toHaveAttribute('href', '/events/test-event')
+    const button = screen.getByRole('button', { name: 'Get Tickets' })
+    expect(button).toBeDisabled()
   })
 
-  it('shows "Get Tickets" button for available events', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('shows single ticket type, eventPrice fallback, and £0 for free events', () => {
+    const { rerender } = render(
+      <DynamicEventCard
+        event={{ ...baseEvent, ticketTypes: [{ label: 'Standard', price: '18', available: true }] }}
+      />,
+    )
+    expect(screen.getByText('£18')).toBeInTheDocument()
 
-    const getTicketsButton = screen.getByRole('link', { name: /get tickets/i })
-    expect(getTicketsButton).toBeInTheDocument()
-    expect(getTicketsButton).toHaveAttribute('href', '/events/test-event/tickets')
+    rerender(
+      <DynamicEventCard event={{ ...baseEvent, ticketTypes: undefined, eventPrice: '12' }} />,
+    )
+    expect(screen.getByText('£12')).toBeInTheDocument()
+
+    rerender(
+      <DynamicEventCard event={{ ...baseEvent, ticketTypes: undefined, eventPrice: '' }} />,
+    )
+    expect(screen.getByText('£0')).toBeInTheDocument()
   })
 
-  it('renders event description when available', () => {
-    render(<DynamicEventCard event={mockEvent} />)
+  it('renders image when present and omits it when missing', () => {
+    const { rerender } = render(<DynamicEventCard event={baseEvent} />)
+    expect(screen.getByAltText('Winter Film Screening')).toBeInTheDocument()
 
-    expect(screen.getByText('Test event description')).toBeInTheDocument()
+    rerender(
+      <DynamicEventCard
+        event={{ ...baseEvent, featuredImageUrl: undefined, coverImage: undefined }}
+      />,
+    )
+    expect(screen.queryByAltText('Winter Film Screening')).not.toBeInTheDocument()
   })
-
-  it('renders featured image when available', () => {
-    render(<DynamicEventCard event={mockEvent} />)
-
-    const image = screen.getByAltText('Test Event')
-    expect(image).toBeInTheDocument()
-    expect(image).toHaveAttribute('src', 'https://example.com/image.jpg')
-  })
-
-  it('handles events without description', () => {
-    const eventWithoutDescription = {
-      ...mockEvent,
-      description: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutDescription} />)
-
-    expect(screen.queryByText('Test event description')).not.toBeInTheDocument()
-  })
-
-  it('handles events without featured image', () => {
-    const eventWithoutImage = {
-      ...mockEvent,
-      featuredImageUrl: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutImage} />)
-
-    expect(screen.queryByAltText('Test Event')).not.toBeInTheDocument()
-  })
-
-  it('handles events without ticket types', () => {
-    const eventWithoutTickets = {
-      ...mockEvent,
-      jvsTestField: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutTickets} />)
-
-    expect(screen.queryByText(/Member:/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Non-Member:/)).not.toBeInTheDocument()
-  })
-
-  it('handles events without venue', () => {
-    const eventWithoutVenue = {
-      ...mockEvent,
-      eventVenue: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutVenue} />)
-
-    expect(screen.queryByText('Test Venue')).not.toBeInTheDocument()
-  })
-
-  it('handles events without price', () => {
-    const eventWithoutPrice = {
-      ...mockEvent,
-      eventPrice: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutPrice} />)
-
-    expect(screen.queryByText('£25')).not.toBeInTheDocument()
-  })
-
-  it('handles events without date', () => {
-    const eventWithoutDate = {
-      ...mockEvent,
-      eventDate: null,
-    }
-
-    render(<DynamicEventCard event={eventWithoutDate} />)
-
-    expect(screen.queryByText('15th March 2024')).not.toBeInTheDocument()
-  })
-
-  it('applies correct CSS classes for layout', () => {
-    render(<DynamicEventCard event={mockEvent} />)
-
-    const card = screen.getByRole('article')
-    expect(card).toHaveClass('bg-white', 'rounded-lg', 'shadow-md', 'overflow-hidden')
-  })
-
-  it('maintains consistent card height', () => {
-    render(<DynamicEventCard event={mockEvent} />)
-
-    const card = screen.getByRole('article')
-    expect(card).toHaveClass('h-full', 'flex', 'flex-col')
-  })
-}) 
+})

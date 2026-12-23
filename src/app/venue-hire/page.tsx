@@ -4,6 +4,14 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import { getClientTurnstileSiteKey } from '@/lib/turnstileConfig';
+import {
+  isAcceptedEnquiryResponse,
+  resolveEnquiryErrorMessage,
+} from '@/lib/enquiryOutcome';
+
+const DEFAULT_DELIVERY_ERROR =
+  "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.";
 
 export default function VenueHirePage() {
   const [formData, setFormData] = useState({
@@ -18,8 +26,17 @@ export default function VenueHirePage() {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -39,14 +56,23 @@ export default function VenueHirePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!turnstileToken) {
-      alert('Please complete the security verification');
+
+    if (submittingRef.current) {
       return;
     }
 
+    if (!turnstileToken) {
+      setSubmitStatus('error');
+      setErrorMessage('Please complete the security verification and try again.');
+      return;
+    }
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setErrorMessage('');
+
+    const submittedSpaces = formData.spaces;
 
     try {
       const response = await fetch('/api/venue-hire', {
@@ -60,20 +86,22 @@ export default function VenueHirePage() {
         }),
       });
 
-      if (response.ok) {
+      const data = await response.json().catch(() => null);
+
+      if (isAcceptedEnquiryResponse(response.status, data)) {
         setSubmitStatus('success');
-        
-        // Track successful form submission
+
+        // Track successful form submission only after server confirms acceptance.
         if (typeof window !== 'undefined') {
           import('@/lib/analytics').then(({ trackContactFormSubmit }) => {
             trackContactFormSubmit({
               formType: 'venue_hire',
-              userType: 'new', // Could enhance this with detection logic
-              inquiryType: formData.spaces
+              userType: 'new',
+              inquiryType: submittedSpaces
             });
-          }).catch(console.warn);
+          }).catch(() => undefined);
         }
-        
+
         setFormData({
           name: '',
           organization: '',
@@ -84,17 +112,18 @@ export default function VenueHirePage() {
           times: '',
           message: ''
         });
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
       } else {
         setSubmitStatus('error');
+        setErrorMessage(
+          resolveEnquiryErrorMessage(response.status, data, DEFAULT_DELIVERY_ERROR)
+        );
       }
-    } catch (error) {
+    } catch {
       setSubmitStatus('error');
+      setErrorMessage(DEFAULT_DELIVERY_ERROR);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -437,18 +466,27 @@ export default function VenueHirePage() {
             </p>
 
             {submitStatus === 'success' && (
-              <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6">
+              <div
+                role="status"
+                aria-live="polite"
+                className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6"
+              >
                 Thank you for your enquiry! We&apos;ll get back to you within 2 working days.
               </div>
             )}
 
             {submitStatus === 'error' && (
-              <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6">
-                Sorry, there was an error sending your enquiry. Please try again or contact us directly.
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6"
+              >
+                {errorMessage || DEFAULT_DELIVERY_ERROR}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-6">
+              <fieldset disabled={isSubmitting} className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
                   <label htmlFor="name" className="block text-sm font-medium text-neutral-700 mb-2">
@@ -461,7 +499,7 @@ export default function VenueHirePage() {
                     value={formData.name}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -474,7 +512,7 @@ export default function VenueHirePage() {
                     name="organization"
                     value={formData.organization}
                     onChange={handleInputChange}
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -491,7 +529,7 @@ export default function VenueHirePage() {
                     value={formData.email}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -505,7 +543,7 @@ export default function VenueHirePage() {
                     value={formData.mobile}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -520,7 +558,7 @@ export default function VenueHirePage() {
                   value={formData.spaces}
                   onChange={handleInputChange}
                   required
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                 >
                   <option value="">Please select...</option>
                   <option value="The Main Hall">The Main Hall</option>
@@ -549,7 +587,7 @@ export default function VenueHirePage() {
                     onChange={handleInputChange}
                     placeholder="e.g., 15th-16th March 2025"
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -564,7 +602,7 @@ export default function VenueHirePage() {
                     onChange={handleInputChange}
                     placeholder="e.g., 9am-5pm"
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -581,22 +619,30 @@ export default function VenueHirePage() {
                   rows={4}
                   placeholder="Please describe what you plan to use the venue for, expected number of attendees, and any special requirements..."
                   required
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                 />
               </div>
+              </fieldset>
 
               {/* Cloudflare Turnstile */}
               <div className="flex justify-center">
-                <Turnstile
-                  ref={turnstileRef}
-                  siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
-                  onSuccess={handleTurnstileSuccess}
-                  onError={handleTurnstileError}
-                  options={{
-                    theme: 'light',
-                    size: 'normal'
-                  }}
-                />
+                {getClientTurnstileSiteKey() ? (
+                  <Turnstile
+                    ref={turnstileRef}
+                    siteKey={getClientTurnstileSiteKey()}
+                    onSuccess={handleTurnstileSuccess}
+                    onError={handleTurnstileError}
+                    onExpire={handleTurnstileError}
+                    options={{
+                      theme: 'light',
+                      size: 'normal'
+                    }}
+                  />
+                ) : (
+                  <p className="text-sm text-amber-700" role="alert">
+                    Security verification is unavailable in this environment.
+                  </p>
+                )}
               </div>
 
               <div className="text-center">

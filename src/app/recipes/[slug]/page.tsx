@@ -5,9 +5,18 @@ import { Recipe } from '@/lib/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import RecipeActionButtons from './RecipeActionButtons';
+import RecipeRating from './RecipeRating';
 import PortableTextRenderer from '@/components/PortableTextRenderer';
 
 // Function to strip HTML tags and clean content
+function accompanimentAnchor(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+  return slug || 'accompaniment'
+}
+
 function stripHtmlTags(text: string): string {
   if (!text) return '';
   return text.replace(/<[^>]*>/g, '').trim();
@@ -40,7 +49,16 @@ async function getRecipe(slug: string): Promise<Recipe | null> {
     const sanity = await getSanityRecipeBySlug(slug);
     if (!sanity) return null;
 
-    const imageUrl = (sanity as any).externalImageUrl || (sanity.featuredImage ? `https://cdn.sanity.io/images/${process.env.SANITY_PROJECT_ID}/${process.env.SANITY_DATASET}/${sanity.featuredImage.asset._ref.replace('image-', '').replace('-jpg', '.jpg').replace('-png', '.png')}` : undefined);
+    const assetRef = sanity.featuredImage?.asset?._ref;
+    const imageUrl =
+      (sanity as any).externalImageUrl ||
+      sanity.featuredImage?.asset?.url ||
+      (assetRef
+        ? `https://cdn.sanity.io/images/${process.env.SANITY_PROJECT_ID}/${process.env.SANITY_DATASET}/${assetRef
+            .replace('image-', '')
+            .replace('-jpg', '.jpg')
+            .replace('-png', '.png')}`
+        : undefined);
 
     const recipe: Recipe = {
       id: sanity._id,
@@ -52,6 +70,15 @@ async function getRecipe(slug: string): Promise<Recipe | null> {
       featuredImageUrl: imageUrl,
       ingredients: Array.isArray(sanity.ingredients) ? sanity.ingredients.join('\n') : '',
       instructions: Array.isArray(sanity.instructions) ? sanity.instructions.join('\n') : '',
+      components: Array.isArray(sanity.components)
+        ? sanity.components
+            .filter((component) => component?.title)
+            .map((component) => ({
+              title: component.title || '',
+              ingredients: Array.isArray(component.ingredients) ? component.ingredients : [],
+              instructions: Array.isArray(component.instructions) ? component.instructions : [],
+            }))
+        : undefined,
       servings: sanity.servings?.toString(),
       preparationTime: sanity.preparationTime?.toString(),
       cookTime: sanity.cookTime?.toString(),
@@ -125,20 +152,7 @@ export default async function RecipePage({ params }: { params: Promise<{ slug: s
                 {decodeHtmlEntities(recipe.title)}
               </h1>
               
-              {/* Ratings */}
-              <div className="flex items-center mb-4">
-                <div className="flex items-center">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <svg key={star} className="w-5 h-5 text-yellow-400" fill="currentColor" viewBox="0 0 20 20">
-                      <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-                    </svg>
-                  ))}
-                </div>
-                <span className="ml-2 text-sm text-gray-600">(4.8/5)</span>
-                <button className="ml-4 text-sm text-green-600 hover:text-green-700 font-medium">
-                  Rate this recipe
-                </button>
-              </div>
+              <RecipeRating recipeId={recipe.id} />
 
               {/* Recipe Meta */}
               <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between">
@@ -186,11 +200,11 @@ export default async function RecipePage({ params }: { params: Promise<{ slug: s
         </div>
 
         {/* Featured Image */}
-        {(recipe.featuredImage || recipe.featuredImageUrl) && (
+        {recipe.featuredImageUrl && (
           <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
             <div className="relative w-full h-64 md:h-96 rounded-lg overflow-hidden">
               <img
-                src={recipe.featuredImage || recipe.featuredImageUrl}
+                src={recipe.featuredImageUrl}
                 alt={recipe.title}
                 className="w-full h-full object-cover"
                 loading="lazy"
@@ -368,6 +382,38 @@ export default async function RecipePage({ params }: { params: Promise<{ slug: s
             )}
           </div>
         </div>
+
+        {recipe.components?.map((component) => (
+          <div id={accompanimentAnchor(component.title)} key={component.title} className="bg-white rounded-lg shadow-sm p-6 mt-8 scroll-mt-8">
+            <h2 className="text-2xl font-bold text-gray-900 mb-6">{component.title}</h2>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">Ingredients</h3>
+                <div className="space-y-3">
+                  {component.ingredients.map((ingredient) => (
+                    <div key={ingredient} className="flex items-start">
+                      <div className="w-2 h-2 bg-green-600 rounded-full mt-2 mr-3 flex-shrink-0"></div>
+                      <p className="text-gray-700">{stripHtmlTags(ingredient)}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">Method</h3>
+                <div className="space-y-4">
+                  {component.instructions.map((instruction, index) => (
+                    <div key={`${component.title}-${index}`} className="flex">
+                      <div className="bg-green-600 text-white rounded-full w-6 h-6 flex items-center justify-center text-sm font-bold mr-3 flex-shrink-0">
+                        {index + 1}
+                      </div>
+                      <p className="text-gray-700">{stripHtmlTags(instruction)}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        ))}
 
         {/* Categories and Tags */}
         {((recipe.categories && recipe.categories.length > 0) || (recipe.tags && recipe.tags.length > 0)) && (
