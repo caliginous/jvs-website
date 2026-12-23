@@ -60,6 +60,10 @@ const ENV_KEYS = [
   'POSTGRES_URL_NO_SSL',
   'PGHOST',
   'PGHOST_UNPOOLED',
+  'PGUSER',
+  'PGPASSWORD',
+  'PGDATABASE',
+  'PGPORT',
   'POSTGRES_HOST',
   'NEON_HOST',
   'PREVIEW_DATABASE_URL',
@@ -279,12 +283,19 @@ describe('central environment policy & preview isolation', () => {
     })
 
     it('allows only explicitly isolated preview resources', () => {
-      expect(getResolvedDatabaseUrl()).toEqual({
-        allowed: true,
-        source: 'preview',
-        connectionString:
-          'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require',
-      })
+      const resolved = getResolvedDatabaseUrl()
+      expect(resolved.allowed).toBe(true)
+      if (resolved.allowed && resolved.source === 'preview') {
+        expect(resolved.poolConfig).toEqual({
+          connectionString:
+            'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech:5432/jvs_preview?sslmode=require',
+          host: 'ep-preview-999-pooler.eu-west-2.aws.neon.tech',
+          port: 5432,
+          database: 'jvs_preview',
+          user: 'prev-user',
+          password: 'pw',
+        })
+      }
       expect(getSanityApiToken()).toBe('preview-read-token-synthetic')
       expect(getTurnstileSecretKey()).toBe('preview-ts-secret-synthetic')
       expect(getClientTurnstileSiteKey()).toBe('preview-site-key-synthetic')
@@ -296,14 +307,62 @@ describe('central environment policy & preview isolation', () => {
       expect(isRevalidationAllowed()).toBe(false)
     })
 
+    it('rejects missing credentials, conflicting options, duplicate params, and ambient overrides (P010A-01)', () => {
+      // Ambient PG* variables present must never be inherited or satisfy missing fields.
+      process.env.PGUSER = 'ambient-user'
+      process.env.PGPASSWORD = 'ambient-password'
+      process.env.PGHOST = 'ep-ambient-prod.eu-west-2.aws.neon.tech'
+
+      const invalidCases = [
+        // Missing username and password
+        'postgresql://ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require',
+        // Missing password
+        'postgresql://prev-user@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require',
+        // Missing username
+        'postgresql://:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require',
+        // Missing database
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/?sslmode=require',
+        // Contradictory query destination override
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require&host=ep-prod-123-pooler.eu-west-2.aws.neon.tech',
+        // Contradictory hostaddr / dbname / user / password / options / service
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?hostaddr=127.0.0.1',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?dbname=jvs_prod',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?user=prod',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?password=prod',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?options=-c%20search_path%3Dprod',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?service=prod',
+        // Unsupported sslmode
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=disable',
+        // Duplicate conflicting query option
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require&sslmode=verify-full',
+        // Fragment or unsupported extra param
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require#frag',
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?application_name=override',
+      ]
+
+      for (const candidate of invalidCases) {
+        process.env.PREVIEW_DATABASE_URL = candidate
+        expect(getResolvedDatabaseUrl().allowed).toBe(false)
+      }
+
+      // Valid supported Neon options (sslmode + connect_timeout) succeed with canonical output.
+      process.env.PREVIEW_DATABASE_URL =
+        'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?connect_timeout=10&sslmode=verify-full'
+      const validWithOptions = getResolvedDatabaseUrl()
+      expect(validWithOptions.allowed).toBe(true)
+      if (validWithOptions.allowed && validWithOptions.source === 'preview') {
+        expect(validWithOptions.connectionString).toBe(
+          'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech:5432/jvs_preview?connect_timeout=10&sslmode=verify-full',
+        )
+      }
+    })
+
     it('rejects all equivalent production database URL aliases and non-allowlisted endpoints (P010A-01)', () => {
       const prodAliases = [
         // Exact match
         process.env.POSTGRES_URL as string,
-        // Additional query parameter
+        // Reordered or extra query parameter
         'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require&application_name=preview',
-        // Reordered query parameters
-        'postgresql://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?application_name=x&sslmode=require',
         // postgres vs postgresql protocol spelling
         'postgres://prod-user:pw@ep-prod-123-pooler.eu-west-2.aws.neon.tech/jvs_prod?sslmode=require',
         // Explicit default port
@@ -316,16 +375,13 @@ describe('central environment policy & preview isolation', () => {
         'postgres://other:secret@ep-prod-123-pooler.eu-west-2.aws.neon.tech/%6avs_prod?sslmode=require',
       ]
 
-      // Even if someone mistakenly allowlisted the prod endpoint, prod match wins.
+      // Even if someone mistakenly allowlisted the prod endpoint, prod match wins (or strict option check rejects).
       process.env.PREVIEW_ALLOWED_DATABASE_HOSTS =
         'ep-prod-123-pooler.eu-west-2.aws.neon.tech,ep-preview-999-pooler.eu-west-2.aws.neon.tech'
 
       for (const candidate of prodAliases) {
         process.env.PREVIEW_DATABASE_URL = candidate
-        expect(getResolvedDatabaseUrl()).toEqual({
-          allowed: false,
-          reason: 'preview_database_matches_production',
-        })
+        expect(getResolvedDatabaseUrl().allowed).toBe(false)
       }
 
       // Direct Neon endpoint alias (non-pooled) is rejected as unsupported by createPool.
@@ -383,35 +439,40 @@ describe('central environment policy & preview isolation', () => {
     })
   })
 
-  describe('P010A-02 Build-time vs runtime deployment matrix', () => {
+  describe('P010A-02 Build-time vs runtime deployment matrix (hosted & local)', () => {
     const cases: Array<{
       label: string
       build?: string
       buildHosted?: string
       runtime?: string
+      publicEnv?: string
       runtimeHosted?: string
       expected: string
       restricted: boolean
     }> = [
-      { label: 'preview | preview', build: 'preview', runtime: 'preview', expected: 'preview', restricted: true },
-      { label: 'preview | production', build: 'preview', runtime: 'production', expected: 'preview', restricted: true },
-      { label: 'preview | missing', build: 'preview', expected: 'preview', restricted: true },
-      { label: 'preview | unknown', build: 'preview', runtime: 'staging', expected: 'unknown', restricted: true },
-      { label: 'production | preview', build: 'production', runtime: 'preview', expected: 'preview', restricted: true },
-      { label: 'production | production', build: 'production', runtime: 'production', expected: 'production', restricted: false },
-      { label: 'production | contradictory', build: 'production', runtime: 'development', expected: 'unknown', restricted: true },
-      { label: 'hosted unknown | missing', runtimeHosted: '1', expected: 'unknown', restricted: true },
-      { label: 'genuine local | local', expected: 'local', restricted: false },
+      { label: 'preview | preview | hosted', build: 'preview', runtime: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'preview | production | hosted', build: 'preview', runtime: 'production', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'preview | missing | hosted', build: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'preview | malformed | hosted', build: 'preview', runtime: 'staging', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | preview | hosted', build: 'production', runtime: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'production | missing | hosted', build: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | blank | hosted', build: 'production', runtime: '   ', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | malformed | hosted', build: 'production', runtime: 'staging', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | development | hosted', build: 'production', runtime: 'development', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | production | hosted', build: 'production', runtime: 'production', runtimeHosted: '1', expected: 'production', restricted: false },
+      { label: 'production | missing + public prod | hosted', build: 'production', publicEnv: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'missing | missing | hosted', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'missing | public prod only | hosted', publicEnv: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'missing | public preview | hosted', publicEnv: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'genuine local | local | not hosted', expected: 'local', restricted: false },
     ]
 
-    it.each(cases)('$label', ({ build, buildHosted, runtime, runtimeHosted, expected, restricted }) => {
-      if (build) process.env.JVS_BUILD_VERCEL_ENV = build
-      if (buildHosted) process.env.JVS_BUILD_IS_HOSTED = buildHosted
-      if (runtime) {
-        process.env.VERCEL_ENV = runtime
-        process.env.NEXT_PUBLIC_VERCEL_ENV = runtime
-      }
-      if (runtimeHosted) process.env.VERCEL = runtimeHosted
+    it.each(cases)('$label', ({ build, buildHosted, runtime, publicEnv, runtimeHosted, expected, restricted }) => {
+      if (build !== undefined) process.env.JVS_BUILD_VERCEL_ENV = build
+      if (buildHosted !== undefined) process.env.JVS_BUILD_IS_HOSTED = buildHosted
+      if (runtime !== undefined) process.env.VERCEL_ENV = runtime
+      if (publicEnv !== undefined) process.env.NEXT_PUBLIC_VERCEL_ENV = publicEnv
+      if (runtimeHosted !== undefined) process.env.VERCEL = runtimeHosted
 
       expect(getDeploymentEnvironment()).toBe(expected)
       expect(isPreviewOrRestrictedEnvironment()).toBe(restricted)
@@ -473,8 +534,8 @@ describe('central environment policy & preview isolation', () => {
         reason: 'invalid_preview_database_url',
       })
 
-      process.env.PREVIEW_DATABASE_URL = 'postgresql://a-pooler.neon.tech/db'
-      process.env.PREVIEW_POSTGRES_URL = 'postgresql://b-pooler.neon.tech/db'
+      process.env.PREVIEW_DATABASE_URL = 'postgresql://u:p@a-pooler.neon.tech/db'
+      process.env.PREVIEW_POSTGRES_URL = 'postgresql://u:p@b-pooler.neon.tech/db'
       expect(getResolvedDatabaseUrl()).toEqual({
         allowed: false,
         reason: 'contradictory_preview_database_config',

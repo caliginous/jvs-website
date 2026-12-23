@@ -174,13 +174,22 @@ describe('API & store preview isolation (zero unintended provider/DB invocations
   it('routes preview recipe ratings and article reads exclusively to the explicit allowlisted pooled PREVIEW_DATABASE_URL while preserving receiver', async () => {
     const previewUrl =
       'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech/jvs_preview?sslmode=require'
+    const canonicalPreviewUrl =
+      'postgresql://prev-user:pw@ep-preview-999-pooler.eu-west-2.aws.neon.tech:5432/jvs_preview?sslmode=require'
     process.env.PREVIEW_DATABASE_URL = previewUrl
     process.env.PREVIEW_ALLOWED_DATABASE_HOSTS = 'ep-preview-999-pooler.eu-west-2.aws.neon.tech'
     mockPoolSql.mockResolvedValue({ rows: [{ count: 1, average: 5, mine: 5 }] })
 
     const summary = await readRecipeRating('recipe-1', 'voter-1')
     expect(summary).toEqual({ average: 5, count: 1, mine: 5 })
-    expect(mockCreatePool).toHaveBeenCalledWith({ connectionString: previewUrl })
+    expect(mockCreatePool).toHaveBeenCalledWith({
+      connectionString: canonicalPreviewUrl,
+      host: 'ep-preview-999-pooler.eu-west-2.aws.neon.tech',
+      port: 5432,
+      database: 'jvs_preview',
+      user: 'prev-user',
+      password: 'pw',
+    })
     expect(mockDefaultSql).not.toHaveBeenCalled()
     expect(mockDefaultConnect).not.toHaveBeenCalled()
 
