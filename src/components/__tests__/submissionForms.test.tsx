@@ -75,6 +75,7 @@ import ContactPage from '@/app/contact/page';
 import ContactZoePage from '@/app/contactzoe/page';
 import VenueHirePage from '@/app/venue-hire/page';
 import SubscribePage from '@/app/subscribe/page';
+import MagazineSearchPage from '@/app/magazine/search/page';
 
 // Import Footer without the module mock above using jest.requireActual.
 const RealFooter = jest.requireActual('@/components/Footer').default;
@@ -856,6 +857,67 @@ describe('P0-09 client submission forms', () => {
       } finally {
         log.restore();
       }
+    });
+  });
+
+  describe('P0-11B light-surface form readability in dark mode', () => {
+    function expectReadableLightControl(element: HTMLElement) {
+      expect(element).toHaveClass('bg-white');
+      expect(element).toHaveClass('text-gray-900');
+      expect(element).toHaveClass('placeholder:text-gray-500');
+      expect(element).toHaveClass('[color-scheme:light]');
+      expect(element).toHaveClass('disabled:bg-gray-100');
+      expect(element).toHaveClass('disabled:text-gray-600');
+    }
+
+    it('applies explicit readable light-surface classes to ContactPage controls', () => {
+      render(<ContactPage />);
+      expectReadableLightControl(screen.getByLabelText(/name/i));
+      expectReadableLightControl(screen.getByLabelText(/email/i));
+      expectReadableLightControl(screen.getByLabelText(/subject/i));
+      expectReadableLightControl(screen.getByLabelText(/message/i));
+    });
+
+    it('applies explicit readable light-surface classes to ContactZoePage controls', () => {
+      render(<ContactZoePage />);
+      expectReadableLightControl(screen.getByLabelText(/name/i));
+      expectReadableLightControl(screen.getByLabelText(/email/i));
+      expectReadableLightControl(screen.getByLabelText(/subject/i));
+      expectReadableLightControl(screen.getByLabelText(/message/i));
+    });
+
+    it('applies explicit readable light-surface classes to VenueHirePage controls', () => {
+      render(<VenueHirePage />);
+      expectReadableLightControl(screen.getByLabelText(/full name/i));
+      expectReadableLightControl(screen.getByLabelText(/organization/i));
+      expectReadableLightControl(screen.getByLabelText(/email address/i));
+      expectReadableLightControl(screen.getByLabelText(/mobile number/i));
+      expectReadableLightControl(screen.getByLabelText(/which spaces/i));
+      expectReadableLightControl(screen.getByLabelText(/preferred dates/i));
+      expectReadableLightControl(screen.getByLabelText(/preferred times/i));
+      expectReadableLightControl(screen.getByLabelText(/tell us about your event/i));
+    });
+
+    it('applies explicit readable light-surface classes to SubscribePage email control', () => {
+      render(<SubscribePage />);
+      expectReadableLightControl(screen.getByLabelText(/email address/i));
+    });
+
+    it('applies explicit readable light-surface classes to MagazineSearchPage input', () => {
+      render(<MagazineSearchPage />);
+      expectReadableLightControl(
+        screen.getByPlaceholderText(/search for articles, recipes, authors, or topics/i),
+      );
+    });
+
+    it('preserves intentionally dark styling on the Footer newsletter input', () => {
+      render(<RealFooter />);
+      const footerEmail = screen.getByPlaceholderText(/enter your email/i);
+      expect(footerEmail).toHaveClass('bg-neutral-800');
+      expect(footerEmail).toHaveClass('text-white');
+      expect(footerEmail).toHaveClass('placeholder-neutral-400');
+      expect(footerEmail).not.toHaveClass('bg-white');
+      expect(footerEmail).not.toHaveClass('text-gray-900');
     });
   });
 });

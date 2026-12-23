@@ -104,7 +104,7 @@ export default function MagazineSearchPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search for articles, recipes, authors, or topics..."
-              className="flex-1 px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+              className="flex-1 px-4 py-3 bg-white text-gray-900 placeholder:text-gray-500 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
               disabled={loading}
             />
             <button

@@ -499,7 +499,7 @@ export default function VenueHirePage() {
                     value={formData.name}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -512,7 +512,7 @@ export default function VenueHirePage() {
                     name="organization"
                     value={formData.organization}
                     onChange={handleInputChange}
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -529,7 +529,7 @@ export default function VenueHirePage() {
                     value={formData.email}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -543,7 +543,7 @@ export default function VenueHirePage() {
                     value={formData.mobile}
                     onChange={handleInputChange}
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -558,7 +558,7 @@ export default function VenueHirePage() {
                   value={formData.spaces}
                   onChange={handleInputChange}
                   required
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                 >
                   <option value="">Please select...</option>
                   <option value="The Main Hall">The Main Hall</option>
@@ -587,7 +587,7 @@ export default function VenueHirePage() {
                     onChange={handleInputChange}
                     placeholder="e.g., 15th-16th March 2025"
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -602,7 +602,7 @@ export default function VenueHirePage() {
                     onChange={handleInputChange}
                     placeholder="e.g., 9am-5pm"
                     required
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                    className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -619,7 +619,7 @@ export default function VenueHirePage() {
                   rows={4}
                   placeholder="Please describe what you plan to use the venue for, expected number of attendees, and any special requirements..."
                   required
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+                  className="w-full px-3 py-2 bg-white text-gray-900 placeholder:text-gray-500 border border-neutral-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 [color-scheme:light] disabled:bg-gray-100 disabled:text-gray-600 disabled:cursor-not-allowed"
                 />
               </div>
               </fieldset>
