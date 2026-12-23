@@ -18,15 +18,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -51,7 +54,17 @@ describe('subscribeToMailchimpList', () => {
   })
 
   it('preserves double opt-in pending payload, audience ID, source, tags, and abort signal', async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ status: 'pending' }), { status: 200 }))
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'mc-member-1',
+          email_address: 'SYNTH-MC@EXAMPLE.COM',
+          list_id: NEWSLETTER_AUDIENCE_ID,
+          status: 'pending',
+        }),
+        { status: 200 },
+      ),
+    )
 
     const stop = captureLogs()
     const result = await subscribeToMailchimpList({
@@ -128,6 +141,59 @@ describe('subscribeToMailchimpList', () => {
       httpStatus: 400,
     })
     for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
+  })
+
+  it('treats malformed, contradictory, or identity-mismatched HTTP 200 responses as unavailable without logging body', async () => {
+    const malformedBodies: unknown[] = [
+      {},
+      { success: false },
+      { error: 'synthetic DETAIL-SECRET', success: false },
+      { status: 'pending', ok: false },
+      { status: 'pending', error: 'synthetic DETAIL-SECRET' },
+      { status: 'pending', errors: [{ message: 'DETAIL-SECRET' }] },
+      { status: 'pending', errors: 'bad-errors-type' },
+      { status: 'unsubscribed' },
+      { status: 'subscribed' },
+      { status: 'cleaned' },
+      { status: 400, title: 'Invalid Resource' },
+      { status: 'pending', email_address: 'other@example.com', list_id: NEWSLETTER_AUDIENCE_ID },
+      { status: 'pending', email_address: 'synth-mc@example.com', list_id: EVENTS_AUDIENCE_ID },
+      { status: 'pending', email_address: 123, list_id: NEWSLETTER_AUDIENCE_ID },
+      { status: 'pending', email_address: null, list_id: NEWSLETTER_AUDIENCE_ID },
+      { status: 'pending', email_address: 'synth-mc@example.com', list_id: null },
+      ['unexpected-array'],
+    ]
+
+    for (const body of malformedBodies) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 200 }))
+      const stop = captureLogs()
+      const res = await subscribeToMailchimpList({
+        email: 'synth-mc@example.com',
+        listId: NEWSLETTER_AUDIENCE_ID,
+        listName: 'Newsletter',
+        source: 'Website Footer',
+        tags: ['website'],
+      })
+      const logs = stop()
+      expect(res).toMatchObject({ success: false, alreadySubscribed: false, outcome: 'unavailable', httpStatus: 200 })
+      for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
+      expect(logs).not.toContain('other@example.com')
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(malformedBodies.length)
+  })
+
+  it('classifies HTTP 429 and all 5xx responses as unavailable rather than permanent rejection', async () => {
+    for (const status of [408, 429, 500, 502, 503, 504]) {
+      fetchMock.mockResolvedValueOnce(new Response('DETAIL-SECRET', { status }))
+      const res = await subscribeToMailchimpList({
+        email: 'synth-mc@example.com',
+        listId: NEWSLETTER_AUDIENCE_ID,
+        listName: 'Newsletter',
+        source: 'Website Footer',
+        tags: ['website'],
+      })
+      expect(res).toMatchObject({ success: false, outcome: 'unavailable', httpStatus: status })
+    }
   })
 
   it('distinguishes rejected, unavailable, malformed 200, and timeout outcomes with zero PII', async () => {

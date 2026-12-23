@@ -103,6 +103,64 @@ describe('verifyTurnstile', () => {
     await expect(verifyTurnstile('token')).resolves.toBe('misconfigured')
   })
 
+  it('accepts success: true with absent or empty error-codes array', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('ok')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, 'error-codes': [] }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('ok')
+  })
+
+  it('rejects contradictory success: true responses with non-empty error-codes', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, 'error-codes': ['timeout-or-duplicate'] }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('rejected')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, 'error-codes': ['invalid-input-secret'] }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('misconfigured')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, 'error-codes': ['internal-error'] }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, 'error-codes': ['some-unknown-code'] }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('rejected')
+  })
+
+  it('treats malformed error-codes values as unavailable', async () => {
+    for (const badCodes of ['timeout-or-duplicate', null, 123, {}, [123], ['']]) {
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, 'error-codes': badCodes }),
+      })
+      await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+    }
+  })
+
+  it('rejects a token when success is false with no error codes', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: false }),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('rejected')
+  })
+
   it('is unavailable when Cloudflare cannot be reached or times out', async () => {
     fetchMock.mockRejectedValueOnce(new Error('network'))
     await expect(verifyTurnstile('token')).resolves.toBe('unavailable')

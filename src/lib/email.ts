@@ -69,11 +69,19 @@ export async function sendEmailViaMailgun(
   const route = options?.route ?? 'email'
   const requestId = options?.requestId
 
-  // Validate and sanitise header-bound fields — refuse CR/LF and malformed addresses
-  // so user-supplied values (e.g. contact form `fromEmail`) can never inject headers.
-  if (!isValidEmail(emailData.fromEmail) || !isValidEmail(emailData.to)) {
+  // Validate visitor Reply-To and server destination separately so an invalid
+  // configured recipient surfaces as service misconfiguration (503), never 400.
+  if (!isValidEmail(emailData.fromEmail)) {
     logOperationalEvent({ route, operation: 'mailgun_send', outcome: 'invalid_input', requestId })
     return { success: false, outcome: 'invalid_input', error: 'Invalid email address' }
+  }
+  if (!isValidEmail(emailData.to)) {
+    logOperationalEvent({ route, operation: 'mailgun_config', outcome: 'misconfigured', requestId })
+    return {
+      success: false,
+      outcome: 'misconfigured',
+      error: 'Email service not configured',
+    }
   }
   const safeFromName = stripCrLf(emailData.from || 'Contact Form').slice(0, 100)
   const safeSubject = stripCrLf(emailData.subject || '(no subject)').slice(0, 200)

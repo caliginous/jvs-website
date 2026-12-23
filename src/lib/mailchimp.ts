@@ -33,6 +33,62 @@ function isAbortError(error: unknown): boolean {
   )
 }
 
+function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+function hasOwn(record: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
+function isConfirmedPendingMemberResponse(
+  responseData: Record<string, unknown> | null,
+  expectedEmail: string,
+  expectedListId: string,
+): boolean {
+  if (!responseData) return false
+
+  // Reject explicit failure indicators or contradictory success/failure fields.
+  if (responseData.success === false || responseData.ok === false) return false
+  if (
+    hasOwn(responseData, 'error') &&
+    responseData.error !== undefined &&
+    responseData.error !== null &&
+    responseData.error !== false
+  ) {
+    return false
+  }
+  if (
+    hasOwn(responseData, 'errors') &&
+    responseData.errors !== undefined &&
+    (!Array.isArray(responseData.errors) || responseData.errors.length > 0)
+  ) {
+    return false
+  }
+
+  // Require the documented Mailchimp create-member pending status.
+  if (responseData.status !== 'pending') return false
+
+  // Validate supplied identity fields whenever present.
+  if (hasOwn(responseData, 'email_address') && responseData.email_address !== undefined) {
+    if (
+      typeof responseData.email_address !== 'string' ||
+      /[\r\n]/.test(responseData.email_address) ||
+      normalizeEmail(responseData.email_address) !== normalizeEmail(expectedEmail)
+    ) {
+      return false
+    }
+  }
+
+  if (hasOwn(responseData, 'list_id') && responseData.list_id !== undefined) {
+    if (typeof responseData.list_id !== 'string' || responseData.list_id !== expectedListId) {
+      return false
+    }
+  }
+
+  return true
+}
+
 export function isMailchimpConfigured(): boolean {
   const apiKey = (process.env.MAILCHIMP_API_KEY || '').trim()
   const serverPrefix = (process.env.MAILCHIMP_SERVER_PREFIX || 'us4').trim()
@@ -109,7 +165,7 @@ export async function subscribeToMailchimpList(options: {
     }
 
     if (response.ok) {
-      if (!responseData) {
+      if (!isConfirmedPendingMemberResponse(responseData, options.email, options.listId)) {
         logOperationalEvent({
           route,
           operation: 'mailchimp_subscribe',
@@ -161,13 +217,11 @@ export async function subscribeToMailchimpList(options: {
       }
     }
 
-    const outcome: MailchimpOutcome =
+    const isTemporaryStatus =
       response.status === 408 ||
-      response.status === 502 ||
-      response.status === 503 ||
-      response.status === 504
-        ? 'unavailable'
-        : 'rejected'
+      response.status === 429 ||
+      (response.status >= 500 && response.status <= 599)
+    const outcome: MailchimpOutcome = isTemporaryStatus ? 'unavailable' : 'rejected'
 
     logOperationalEvent({
       route,

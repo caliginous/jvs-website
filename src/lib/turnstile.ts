@@ -47,14 +47,29 @@ export async function verifyTurnstile(token: string): Promise<TurnstileResult> {
 
     if (!result) return 'unavailable'
 
-    const codes = Array.isArray(result['error-codes'])
-      ? result['error-codes'].filter((code): code is string => typeof code === 'string')
-      : []
+    const hasErrorCodes =
+      Object.prototype.hasOwnProperty.call(result, 'error-codes') &&
+      result['error-codes'] !== undefined
+    let codes: string[] = []
+    if (hasErrorCodes) {
+      const rawCodes = result['error-codes']
+      if (
+        !Array.isArray(rawCodes) ||
+        !rawCodes.every((code) => typeof code === 'string' && code.trim().length > 0)
+      ) {
+        return 'unavailable'
+      }
+      codes = rawCodes.map((code) => code.trim())
+    }
 
     if (codes.some((code) => CREDENTIAL_ERRORS.has(code))) return 'misconfigured'
     if (!response.ok || codes.some((code) => PROVIDER_ERRORS.has(code))) return 'unavailable'
     if (typeof result.success !== 'boolean') return 'unavailable'
-    return result.success === true ? 'ok' : 'rejected'
+    if (result.success === true) {
+      // Reject contradictory success responses that also include non-empty error codes.
+      return codes.length === 0 ? 'ok' : 'rejected'
+    }
+    return 'rejected'
   } catch {
     return 'unavailable'
   } finally {

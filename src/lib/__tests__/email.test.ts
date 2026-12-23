@@ -13,15 +13,18 @@ function captureLogs() {
   const lines: string[] = []
   const origLog = console.log
   const origInfo = console.info
+  const origWarn = console.warn
   const origErr = console.error
   const push = (...args: unknown[]) =>
     lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
   console.log = push
   console.info = push
+  console.warn = push
   console.error = push
   return () => {
     console.log = origLog
     console.info = origInfo
+    console.warn = origWarn
     console.error = origErr
     return lines.join('\n')
   }
@@ -109,14 +112,25 @@ describe('sendEmailViaMailgun', () => {
     expect(String(sent.get('subject'))).not.toMatch(/[\r\n]/)
   })
 
-  it('rejects invalid or header-injection email addresses before calling Mailgun', async () => {
+  it('distinguishes invalid visitor Reply-To (invalid_input) from invalid server recipient (misconfigured) without logging addresses', async () => {
+    const stopVisitor = captureLogs()
     expect(
       await sendEmailViaMailgun({ ...validEmail, fromEmail: 'bad@example.com\r\nBcc: x@y.z' }),
     ).toMatchObject({ success: false, outcome: 'invalid_input' })
-    expect(await sendEmailViaMailgun({ ...validEmail, to: 'not-an-email' })).toMatchObject({
+    const visitorLogs = stopVisitor()
+    for (const marker of PII_MARKERS) expect(visitorLogs).not.toContain(marker)
+    expect(visitorLogs).not.toContain('bad@example.com')
+
+    const stopRecipient = captureLogs()
+    expect(await sendEmailViaMailgun({ ...validEmail, to: 'bad-configured-dest' })).toMatchObject({
       success: false,
-      outcome: 'invalid_input',
+      outcome: 'misconfigured',
     })
+    const recipientLogs = stopRecipient()
+    expect(recipientLogs).not.toContain('bad-configured-dest')
+    for (const marker of PII_MARKERS) expect(recipientLogs).not.toContain(marker)
+    expect(recipientLogs).toContain('"outcome":"misconfigured"')
+
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
