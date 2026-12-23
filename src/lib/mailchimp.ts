@@ -48,8 +48,21 @@ function isConfirmedPendingMemberResponse(
 ): boolean {
   if (!responseData) return false
 
-  // Reject explicit failure indicators or contradictory success/failure fields.
-  if (responseData.success === false || responseData.ok === false) return false
+  // Validate optional success/ok indicators strictly as boolean true when supplied.
+  if (
+    hasOwn(responseData, 'success') &&
+    responseData.success !== undefined &&
+    responseData.success !== true
+  ) {
+    return false
+  }
+  if (
+    hasOwn(responseData, 'ok') &&
+    responseData.ok !== undefined &&
+    responseData.ok !== true
+  ) {
+    return false
+  }
   if (
     hasOwn(responseData, 'error') &&
     responseData.error !== undefined &&

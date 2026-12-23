@@ -682,4 +682,180 @@ describe('P0-09 client submission forms', () => {
       expect(screen.getByLabelText(/tell us about your event/i)).toHaveValue('');
     });
   });
+
+  describe('P0-09 Review 2 residual strict response regressions', () => {
+    it.each([
+      { name: 'success=false', payload: { ok: true, outcome: 'accepted', success: false } },
+      { name: 'uncertain="true"', payload: { ok: true, outcome: 'accepted', uncertain: 'true' } },
+    ])('rejects contradictory 200 enquiry payload ($name) across all three enquiry forms', async ({ payload }) => {
+      const log = captureConsole();
+      try {
+        // ContactPage
+        (global.fetch as jest.Mock).mockResolvedValueOnce(mockJsonResponse(200, payload));
+        const { unmount: u1 } = render(<ContactPage />);
+        fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'SYNTH-R2-C' } });
+        fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'synth-r2-c@example.com' } });
+        fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'general' } });
+        fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'SYNTH-R2-C-MSG' } });
+        solveTurnstile('tok-r2-c');
+        fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+        await screen.findByRole('alert');
+        expect(screen.getByLabelText(/message/i)).toHaveValue('SYNTH-R2-C-MSG');
+        expect(screen.getByLabelText(/message/i)).toBeEnabled();
+        expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        u1();
+
+        // ContactZoePage
+        (global.fetch as jest.Mock).mockResolvedValueOnce(mockJsonResponse(200, payload));
+        const { unmount: u2 } = render(<ContactZoePage />);
+        fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'SYNTH-R2-Z' } });
+        fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'synth-r2-z@example.com' } });
+        fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'Hello' } });
+        fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'SYNTH-R2-Z-MSG' } });
+        solveTurnstile('tok-r2-z');
+        fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+        await screen.findByRole('alert');
+        expect(screen.getByLabelText(/message/i)).toHaveValue('SYNTH-R2-Z-MSG');
+        expect(screen.getByLabelText(/message/i)).toBeEnabled();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(2);
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        u2();
+
+        // VenueHirePage
+        (global.fetch as jest.Mock).mockResolvedValueOnce(mockJsonResponse(200, payload));
+        render(<VenueHirePage />);
+        fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'SYNTH-R2-V' } });
+        fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'synth-r2-v@example.com' } });
+        fireEvent.change(screen.getByLabelText(/mobile number/i), { target: { value: '07700900003' } });
+        fireEvent.change(screen.getByLabelText(/which spaces/i), { target: { value: 'The Main Hall' } });
+        fireEvent.change(screen.getByLabelText(/preferred dates/i), { target: { value: '21 May 2027' } });
+        fireEvent.change(screen.getByLabelText(/preferred times/i), { target: { value: '10am-2pm' } });
+        fireEvent.change(screen.getByLabelText(/tell us about your event/i), { target: { value: 'SYNTH-R2-V-MSG' } });
+        solveTurnstile('tok-r2-v');
+        fireEvent.click(screen.getByRole('button', { name: /request quote/i }));
+        await screen.findByRole('alert');
+        expect(screen.getByLabelText(/tell us about your event/i)).toHaveValue('SYNTH-R2-V-MSG');
+        expect(screen.getByLabelText(/tell us about your event/i)).toBeEnabled();
+        expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(3);
+        expect(global.fetch).toHaveBeenCalledTimes(3);
+
+        const logs = log.entries.join('\n');
+        expect(logs).not.toContain('SYNTH-R2-C');
+        expect(logs).not.toContain('synth-r2-z@example.com');
+        expect(logs).not.toContain('SYNTH-R2-V-MSG');
+      } finally {
+        log.restore();
+      }
+    });
+
+    it.each([
+      {
+        name: 'Case A: accepted with ok=false',
+        status: 200,
+        payload: {
+          outcome: 'accepted',
+          phase: 'provider',
+          acceptedAudiences: ['newsletter', 'events'],
+          failedAudiences: [],
+          uncertainAudiences: [],
+          uncertain: false,
+          ok: false,
+        },
+      },
+      {
+        name: 'Case B: accepted with phase=verification',
+        status: 200,
+        payload: {
+          outcome: 'accepted',
+          phase: 'verification',
+          acceptedAudiences: ['newsletter', 'events'],
+          failedAudiences: [],
+          uncertainAudiences: [],
+          uncertain: false,
+        },
+      },
+      {
+        name: 'Case C: accepted with uncertain="true"',
+        status: 200,
+        payload: {
+          outcome: 'accepted',
+          phase: 'provider',
+          acceptedAudiences: ['newsletter', 'events'],
+          failedAudiences: [],
+          uncertainAudiences: [],
+          uncertain: 'true',
+        },
+      },
+      {
+        name: 'Case D: partial with phase=config',
+        status: 207,
+        payload: {
+          outcome: 'partial',
+          phase: 'config',
+          acceptedAudiences: ['newsletter'],
+          failedAudiences: ['events'],
+          uncertainAudiences: [],
+          uncertain: false,
+        },
+      },
+      {
+        name: 'Case E: partial with uncertainAudiences=[events] and uncertain=false',
+        status: 207,
+        payload: {
+          outcome: 'partial',
+          phase: 'provider',
+          acceptedAudiences: ['newsletter'],
+          failedAudiences: ['events'],
+          uncertainAudiences: ['events'],
+          uncertain: false,
+        },
+      },
+    ])('rejects inconsistent newsletter payload ($name) on both SubscribePage and Footer without clearing email or changing checkboxes', async ({ status, payload }) => {
+      const log = captureConsole();
+      try {
+        // SubscribePage
+        (global.fetch as jest.Mock).mockResolvedValueOnce(mockJsonResponse(status, payload));
+        const { unmount } = render(<SubscribePage />);
+        const subEmail = screen.getByLabelText(/email address/i);
+        const subNl = screen.getByLabelText(/newsletter/i);
+        const subEv = screen.getByLabelText(/event updates/i);
+        fireEvent.change(subEmail, { target: { value: 'synth-r2-sub@example.com' } });
+        solveTurnstile('tok-r2-sub');
+        fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+        const subAlert = await screen.findByRole('alert');
+        expect(subAlert).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+        expect(subEmail).toHaveValue('synth-r2-sub@example.com');
+        expect(subNl).toBeChecked();
+        expect(subEv).toBeChecked();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        unmount();
+
+        // Footer
+        (global.fetch as jest.Mock).mockResolvedValueOnce(mockJsonResponse(status, payload));
+        render(<RealFooter />);
+        const footEmail = screen.getByPlaceholderText(/enter your email/i);
+        const footCbs = screen.getAllByRole('checkbox');
+        fireEvent.change(footEmail, { target: { value: 'synth-r2-foot@example.com' } });
+        solveTurnstile('tok-r2-foot');
+        fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+        const footAlert = await screen.findByRole('alert');
+        expect(footAlert).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+        expect(footEmail).toHaveValue('synth-r2-foot@example.com');
+        expect(footCbs[0]).toBeChecked();
+        expect(footCbs[1]).toBeChecked();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(2);
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+
+        const logs = log.entries.join('\n');
+        expect(logs).not.toContain('synth-r2-sub@example.com');
+        expect(logs).not.toContain('synth-r2-foot@example.com');
+      } finally {
+        log.restore();
+      }
+    });
+  });
 });

@@ -1,10 +1,19 @@
+function hasOwn(record: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
 export function isAcceptedEnquiryResponse(httpStatus: number, body: unknown): boolean {
   if (httpStatus !== 200) return false
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false
   const record = body as Record<string, unknown>
   if (record.ok !== true) return false
   if (record.outcome !== 'accepted') return false
-  if (record.uncertain === true) return false
+  if (hasOwn(record, 'success') && record.success !== undefined && record.success !== true) {
+    return false
+  }
+  if (hasOwn(record, 'uncertain') && record.uncertain !== undefined && record.uncertain !== false) {
+    return false
+  }
   if (record.error !== undefined && record.error !== null && record.error !== false) return false
   if (
     record.errors !== undefined &&

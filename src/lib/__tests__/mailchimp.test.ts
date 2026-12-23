@@ -182,6 +182,92 @@ describe('subscribeToMailchimpList', () => {
     expect(fetchMock).toHaveBeenCalledTimes(malformedBodies.length)
   })
 
+  it('accepts pending response with unrelated metadata and valid boolean true success/ok indicators', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'mc-meta-1',
+          unique_email_id: 'uid-123',
+          email_type: 'html',
+          email_address: 'synth-mc@example.com',
+          list_id: NEWSLETTER_AUDIENCE_ID,
+          status: 'pending',
+        }),
+        { status: 200 },
+      ),
+    )
+    expect(
+      await subscribeToMailchimpList({
+        email: 'synth-mc@example.com',
+        listId: NEWSLETTER_AUDIENCE_ID,
+        listName: 'Newsletter',
+        source: 'Website Footer',
+        tags: ['website'],
+      }),
+    ).toMatchObject({ success: true, outcome: 'accepted', httpStatus: 200 })
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'mc-bool-1',
+          email_address: 'synth-mc@example.com',
+          list_id: NEWSLETTER_AUDIENCE_ID,
+          status: 'pending',
+          success: true,
+          ok: true,
+        }),
+        { status: 200 },
+      ),
+    )
+    expect(
+      await subscribeToMailchimpList({
+        email: 'synth-mc@example.com',
+        listId: NEWSLETTER_AUDIENCE_ID,
+        listName: 'Newsletter',
+        source: 'Website Footer',
+        tags: ['website'],
+      }),
+    ).toMatchObject({ success: true, outcome: 'accepted', httpStatus: 200 })
+  })
+
+  it.each([false, 'false', 'true', 0, 1, null, [], {}])(
+    'rejects malformed optional success/ok indicator value %p as unavailable with zero retries or PII logs',
+    async (badValue) => {
+      for (const field of ['success', 'ok'] as const) {
+        fetchMock.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: 'mc-bad-ind',
+              email_address: 'synth-mc@example.com',
+              list_id: NEWSLETTER_AUDIENCE_ID,
+              status: 'pending',
+              [field]: badValue,
+            }),
+            { status: 200 },
+          ),
+        )
+        const callsBefore = fetchMock.mock.calls.length
+        const stop = captureLogs()
+        const res = await subscribeToMailchimpList({
+          email: 'synth-mc@example.com',
+          listId: NEWSLETTER_AUDIENCE_ID,
+          listName: 'Newsletter',
+          source: 'Website Footer',
+          tags: ['website'],
+        })
+        const logs = stop()
+        expect(res).toMatchObject({
+          success: false,
+          alreadySubscribed: false,
+          outcome: 'unavailable',
+          httpStatus: 200,
+        })
+        expect(fetchMock.mock.calls.length - callsBefore).toBe(1)
+        for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
+      }
+    },
+  )
+
   it('classifies HTTP 429 and all 5xx responses as unavailable rather than permanent rejection', async () => {
     for (const status of [408, 429, 500, 502, 503, 504]) {
       fetchMock.mockResolvedValueOnce(new Response('DETAIL-SECRET', { status }))

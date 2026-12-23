@@ -86,6 +86,10 @@ function hasOverlap(a: NewsletterAudienceKey[], b: NewsletterAudienceKey[]): boo
   return b.some((item) => setA.has(item))
 }
 
+function hasOwn(record: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
 function hasContradictoryError(record: Record<string, unknown>): boolean {
   if (record.error !== undefined && record.error !== null && record.error !== false) return true
   if (
@@ -135,7 +139,16 @@ export function parseNewsletterApiResponse(
 
   if (outcome === 'accepted') {
     if (httpStatus !== 200) return null
-    if (record.uncertain === true) return null
+    if (phase !== undefined && phase !== 'provider') return null
+    if (hasOwn(record, 'success') && record.success !== undefined && record.success !== true) {
+      return null
+    }
+    if (hasOwn(record, 'ok') && record.ok !== undefined && record.ok !== true) {
+      return null
+    }
+    if (hasOwn(record, 'uncertain') && record.uncertain !== undefined && record.uncertain !== false) {
+      return null
+    }
     if (hasContradictoryError(record)) return null
 
     const acceptedAudiences = readUniqueAudienceList(record.acceptedAudiences)
@@ -144,7 +157,7 @@ export function parseNewsletterApiResponse(
     if (failedAudiences.length !== 0) return null
     if (!sameAudienceSet(acceptedAudiences, submitted)) return null
 
-    if (record.uncertainAudiences !== undefined) {
+    if (hasOwn(record, 'uncertainAudiences') && record.uncertainAudiences !== undefined) {
       const uncertainAudiences = readUniqueAudienceList(record.uncertainAudiences)
       if (!uncertainAudiences || uncertainAudiences.length !== 0) return null
     }
@@ -162,7 +175,17 @@ export function parseNewsletterApiResponse(
 
   if (outcome === 'partial') {
     if (httpStatus !== 207) return null
+    if (phase !== undefined && phase !== 'provider') return null
+    if (hasOwn(record, 'success') && record.success !== undefined && record.success !== false) {
+      return null
+    }
+    if (hasOwn(record, 'ok') && record.ok !== undefined && record.ok !== false) {
+      return null
+    }
     if (hasContradictoryError(record)) return null
+
+    const hasUncertainFlag = hasOwn(record, 'uncertain') && record.uncertain !== undefined
+    if (hasUncertainFlag && typeof record.uncertain !== 'boolean') return null
 
     const acceptedAudiences = readUniqueAudienceList(record.acceptedAudiences)
     const failedAudiences = readUniqueAudienceList(record.failedAudiences)
@@ -171,8 +194,10 @@ export function parseNewsletterApiResponse(
     if (hasOverlap(acceptedAudiences, failedAudiences)) return null
     if (!sameAudienceSet([...acceptedAudiences, ...failedAudiences], submitted)) return null
 
+    const hasUncertainList =
+      hasOwn(record, 'uncertainAudiences') && record.uncertainAudiences !== undefined
     let uncertainAudiences: NewsletterAudienceKey[] = []
-    if (record.uncertainAudiences !== undefined) {
+    if (hasUncertainList) {
       const parsedUncertain = readUniqueAudienceList(record.uncertainAudiences)
       if (!parsedUncertain) return null
       const failedSet = new Set(failedAudiences)
@@ -180,7 +205,13 @@ export function parseNewsletterApiResponse(
       uncertainAudiences = parsedUncertain
     }
 
-    const uncertain = record.uncertain === true || uncertainAudiences.length > 0
+    if (hasUncertainFlag && hasUncertainList) {
+      if (record.uncertain !== (uncertainAudiences.length > 0)) return null
+    }
+
+    const uncertain = hasUncertainFlag
+      ? (record.uncertain as boolean)
+      : uncertainAudiences.length > 0
     return {
       outcome: 'partial',
       acceptedAudiences,
@@ -194,6 +225,14 @@ export function parseNewsletterApiResponse(
 
   // Non-success outcomes must carry a non-2xx HTTP status.
   if (httpStatus < 400) return null
+  if (hasOwn(record, 'success') && record.success !== undefined && record.success !== false) {
+    return null
+  }
+  if (hasOwn(record, 'ok') && record.ok !== undefined && record.ok !== false) {
+    return null
+  }
+  const hasUncertainFlag = hasOwn(record, 'uncertain') && record.uncertain !== undefined
+  if (hasUncertainFlag && typeof record.uncertain !== 'boolean') return null
 
   const acceptedAudiences =
     record.acceptedAudiences === undefined ? [] : readUniqueAudienceList(record.acceptedAudiences)

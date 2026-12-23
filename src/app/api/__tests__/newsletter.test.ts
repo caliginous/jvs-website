@@ -324,6 +324,32 @@ describe('Newsletter API Routes', () => {
       }),
     )
     expect(tpBad.status).toBe(502)
+    // Malformed optional indicators on HTTP 200 pending fail closed on both endpoints.
+    for (const payload of [
+      { status: 'pending', success: 'false' },
+      { status: 'pending', ok: 0 },
+    ]) {
+      fetchMock.mockImplementation((input: RequestInfo | URL) => {
+        if (String(input).includes('turnstile')) {
+          return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+        }
+        return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }))
+      })
+      const nlInd = await newsletterPost(
+        nlRequest({ email: 'synth-nl@example.com', turnstileToken: 'tok', subscribeNewsletter: true }),
+      )
+      expect(nlInd.status).toBe(503)
+      expect(await nlInd.json()).toMatchObject({ outcome: 'unavailable', uncertain: true })
+
+      const tpInd = await ticketPurchasePost(
+        new NextRequest('https://www.jvs.org.uk/api/newsletter/ticket-purchase', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer test-reval-secret' },
+          body: JSON.stringify({ email: 'synth-nl@example.com', subscribeNewsletter: true }),
+        }),
+      )
+      expect(tpInd.status).toBe(502)
+    }
   })
 
   it('preserves the authenticated ticket-purchase API contract', async () => {
