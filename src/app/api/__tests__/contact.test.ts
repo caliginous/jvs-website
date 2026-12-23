@@ -4,21 +4,31 @@
 import { NextRequest } from 'next/server'
 import { POST } from '../contact/route'
 
-jest.mock('@/lib/email', () => ({
-  sendEmailViaMailgun: jest.fn(),
-}))
+const PII_MARKERS = ['SYNTH-NAME-1', 'synth-1@example.com', 'SYNTH-MSG-1', 'test-turnstile-secret']
 
-import { sendEmailViaMailgun } from '@/lib/email'
+function captureLogs() {
+  const lines: string[] = []
+  const origLog = console.log
+  const origInfo = console.info
+  const origErr = console.error
+  const push = (...args: unknown[]) =>
+    lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+  console.log = push
+  console.info = push
+  console.error = push
+  return () => {
+    console.log = origLog
+    console.info = origInfo
+    console.error = origErr
+    return lines.join('\n')
+  }
+}
 
-const sendEmailMock = sendEmailViaMailgun as jest.MockedFunction<typeof sendEmailViaMailgun>
-const originalFetch = global.fetch
-const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
-
-function jsonRequest(body: Record<string, unknown>) {
+function jsonRequest(body: unknown) {
   return new NextRequest('https://www.jvs.org.uk/api/contact', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
   })
 }
 
@@ -31,165 +41,202 @@ function formRequest(fields: Record<string, string>) {
 }
 
 const validPayload = {
-  name: 'Test User',
-  email: 'test@example.com',
+  name: 'SYNTH-NAME-1',
+  email: 'synth-1@example.com',
   subject: 'General Enquiry',
-  message: 'Hello JVS team',
+  message: 'SYNTH-MSG-1',
   turnstileToken: 'valid-turnstile-token',
 }
 
 describe('Contact API Route', () => {
+  const originalFetch = global.fetch
+  const origTurnstile = process.env.TURNSTILE_SECRET_KEY
+  const origMailgun = process.env.MAILGUN_API_KEY
+  const origTo = process.env.CONTACT_EMAIL
   const fetchMock = jest.fn()
+
+  function mockProviders(mailgunResponse: () => Promise<Response> | Response, turnstileBody: Record<string, unknown> = { success: true }) {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('turnstile')) {
+        return Promise.resolve(new Response(JSON.stringify(turnstileBody), { status: 200 }))
+      }
+      if (url.includes('mailgun')) {
+        return Promise.resolve(mailgunResponse())
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+  }
+
+  const mailgunCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('mailgun'))
+  const turnstileCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('turnstile'))
 
   beforeEach(() => {
     jest.clearAllMocks()
     global.fetch = fetchMock
     process.env.TURNSTILE_SECRET_KEY = 'test-turnstile-secret'
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ success: true }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
-      ),
-    )
-    sendEmailMock.mockResolvedValue({ success: true, message: 'Email sent successfully' })
+    process.env.MAILGUN_API_KEY = 'test-mailgun-key'
+    delete process.env.CONTACT_EMAIL
+    mockProviders(() => new Response(JSON.stringify({ id: '<msg-1@jvs.org.uk>' }), { status: 200 }))
   })
 
   afterAll(() => {
     global.fetch = originalFetch
-    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
-    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
+    if (origTurnstile === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = origTurnstile
+    if (origMailgun === undefined) delete process.env.MAILGUN_API_KEY
+    else process.env.MAILGUN_API_KEY = origMailgun
+    if (origTo === undefined) delete process.env.CONTACT_EMAIL
+    else process.env.CONTACT_EMAIL = origTo
   })
 
-  it('verifies Turnstile and sends email for a valid JSON submission', async () => {
+  it('verifies Turnstile and returns 200 only after Mailgun accepts a valid JSON submission', async () => {
+    const stop = captureLogs()
     const response = await POST(jsonRequest(validPayload))
+    const logs = stop()
     const data = await response.json()
 
     expect(response.status).toBe(200)
-    expect(data.message).toBe('Message sent successfully')
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({
-          secret: 'test-turnstile-secret',
-          response: 'valid-turnstile-token',
-        }),
-      }),
-    )
-    expect(sendEmailMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        from: 'Test User',
-        fromEmail: 'test@example.com',
-        subject: 'JVS Contact Form: General Enquiry',
-      }),
-      undefined,
-    )
+    expect(data).toMatchObject({ ok: true, outcome: 'accepted', message: 'Message sent successfully' })
+    expect(turnstileCalls()).toHaveLength(1)
+    expect(mailgunCalls()).toHaveLength(1)
+    const sentBody = mailgunCalls()[0][1].body as FormData
+    expect(sentBody.get('to')).toBe('info@jvs.org.uk')
+    expect(sentBody.get('h:Reply-To')).toBe('synth-1@example.com')
+    for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
   })
 
-  it('redirects with 303 on successful form-urlencoded submission', async () => {
+  it('redirects with 303 to ?success=true after Mailgun accepts a native form submission', async () => {
     const response = await POST(formRequest(validPayload))
-
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe('https://www.jvs.org.uk/contact?success=true')
+    expect(mailgunCalls()).toHaveLength(1)
   })
 
-  it('rejects missing required fields for JSON and form submissions', async () => {
-    const jsonRes = await POST(
-      jsonRequest({ name: '', email: '', subject: '', message: '', turnstileToken: 'tok' }),
-    )
-    expect(jsonRes.status).toBe(400)
-    expect((await jsonRes.json()).error).toBe('Missing required fields')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(sendEmailMock).not.toHaveBeenCalled()
+  it('returns 503 and logs zero PII when MAILGUN_API_KEY is missing', async () => {
+    delete process.env.MAILGUN_API_KEY
 
-    const formRes = await POST(formRequest({ name: 'Only Name' }))
+    const stop = captureLogs()
+    const jsonRes = await POST(jsonRequest(validPayload))
+    const logs = stop()
+    const data = await jsonRes.json()
+
+    expect(jsonRes.status).toBe(503)
+    expect(data.outcome).toBe('misconfigured')
+    expect(data.error).toContain('info@jvs.org.uk')
+    expect(mailgunCalls()).toHaveLength(0)
+    for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
+
+    const formRes = await POST(formRequest(validPayload))
     expect(formRes.status).toBe(303)
-    expect(formRes.headers.get('location')).toBe(
-      'https://www.jvs.org.uk/contact?error=missing-fields',
-    )
+    expect(formRes.headers.get('location')).toBe('https://www.jvs.org.uk/contact?error=delivery-failed')
   })
 
-  it('requires a Turnstile token for both JSON and form submissions', async () => {
+  it('returns 502 on Mailgun rejection and 303 ?error=delivery-failed for native form with zero PII', async () => {
+    mockProviders(() => new Response('Rejected SYNTH-MSG-1', { status: 401 }))
+
+    const stop = captureLogs()
+    const jsonRes = await POST(jsonRequest(validPayload))
+    const logs = stop()
+    const data = await jsonRes.json()
+
+    expect(jsonRes.status).toBe(502)
+    expect(data.outcome).toBe('rejected')
+    expect(mailgunCalls()).toHaveLength(1)
+    for (const marker of PII_MARKERS) {
+      expect(logs).not.toContain(marker)
+      expect(JSON.stringify(data)).not.toContain(marker)
+    }
+
+    const formRes = await POST(formRequest(validPayload))
+    expect(formRes.status).toBe(303)
+    const loc = formRes.headers.get('location') || ''
+    expect(loc).toBe('https://www.jvs.org.uk/contact?error=delivery-failed')
+    for (const marker of PII_MARKERS) expect(loc).not.toContain(marker)
+  })
+
+  it('returns 503 on Mailgun timeout, network error, or malformed 200 response with zero retries', async () => {
+    mockProviders(() => Promise.reject(Object.assign(new Error('timeout'), { name: 'AbortError' })))
+    const resTimeout = await POST(jsonRequest(validPayload))
+    expect(resTimeout.status).toBe(503)
+    expect((await resTimeout.json()).outcome).toBe('timeout')
+    expect(mailgunCalls()).toHaveLength(1)
+
+    fetchMock.mockClear()
+    mockProviders(() => Promise.reject(new Error('ECONNRESET SYNTH-MSG-1')))
+    const stop = captureLogs()
+    const resNet = await POST(jsonRequest(validPayload))
+    for (const marker of PII_MARKERS) expect(stop()).not.toContain(marker)
+    expect(resNet.status).toBe(503)
+    expect((await resNet.json()).outcome).toBe('unavailable')
+    expect(mailgunCalls()).toHaveLength(1)
+
+    fetchMock.mockClear()
+    mockProviders(() => new Response('not-json', { status: 200 }))
+    const resBad = await POST(jsonRequest(validPayload))
+    expect(resBad.status).toBe(503)
+    expect(mailgunCalls()).toHaveLength(1)
+  })
+
+  it('rejects missing required fields and missing Turnstile token without calling providers', async () => {
+    const jsonRes = await POST(jsonRequest({ name: '', email: '', subject: '', message: '', turnstileToken: 'tok' }))
+    expect(jsonRes.status).toBe(400)
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
+
     const { turnstileToken: _omit, ...withoutToken } = validPayload
     void _omit
-
-    const jsonRes = await POST(jsonRequest(withoutToken))
-    expect(jsonRes.status).toBe(400)
-    expect((await jsonRes.json()).error).toMatch(/security verification/i)
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(sendEmailMock).not.toHaveBeenCalled()
+    const noTokRes = await POST(jsonRequest(withoutToken))
+    expect(noTokRes.status).toBe(400)
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
 
     const formRes = await POST(formRequest(withoutToken as Record<string, string>))
     expect(formRes.status).toBe(303)
-    expect(formRes.headers.get('location')).toBe(
-      'https://www.jvs.org.uk/contact?error=verification-required',
-    )
+    expect(formRes.headers.get('location')).toBe('https://www.jvs.org.uk/contact?error=verification-required')
   })
 
-  it('fails closed when TURNSTILE_SECRET_KEY is missing', async () => {
+  it('fails closed without calling Cloudflare or Mailgun when TURNSTILE_SECRET_KEY is missing', async () => {
     delete process.env.TURNSTILE_SECRET_KEY
 
     const jsonRes = await POST(jsonRequest(validPayload))
     expect(jsonRes.status).toBe(500)
-    expect((await jsonRes.json()).error).toBe('Server misconfigured')
-    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
 
     const formRes = await POST(formRequest(validPayload))
     expect(formRes.status).toBe(303)
-    expect(formRes.headers.get('location')).toBe(
-      'https://www.jvs.org.uk/contact?error=server-error',
+    expect(formRes.headers.get('location')).toBe('https://www.jvs.org.uk/contact?error=server-error')
+  })
+
+  it('rejects failed or unavailable Turnstile verification without calling Mailgun', async () => {
+    mockProviders(() => new Response(JSON.stringify({ id: 'x' }), { status: 200 }), { success: false })
+    const rejRes = await POST(jsonRequest(validPayload))
+    expect(rejRes.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
+
+    const formRej = await POST(formRequest(validPayload))
+    expect(formRej.status).toBe(303)
+    expect(formRej.headers.get('location')).toBe('https://www.jvs.org.uk/contact?error=verification-failed')
+
+    fetchMock.mockImplementation(() => Promise.reject(new Error('cf down')))
+    const unavailRes = await POST(jsonRequest(validPayload))
+    expect(unavailRes.status).toBe(503)
+    expect(mailgunCalls()).toHaveLength(0)
+  })
+
+  it('returns 400 for malformed JSON and unsupported content types', async () => {
+    const badJson = await POST(jsonRequest('{broken'))
+    expect(badJson.status).toBe(400)
+
+    const badType = await POST(
+      new NextRequest('https://www.jvs.org.uk/api/contact', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: 'raw body',
+      }),
     )
-  })
-
-  it('rejects failed Turnstile verification without sending email', async () => {
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(new Response(JSON.stringify({ success: false }), { status: 200 })),
-    )
-
-    const jsonRes = await POST(jsonRequest(validPayload))
-    expect(jsonRes.status).toBe(400)
-    expect((await jsonRes.json()).error).toMatch(/verification failed/i)
-    expect(sendEmailMock).not.toHaveBeenCalled()
-
-    const formRes = await POST(formRequest(validPayload))
-    expect(formRes.status).toBe(303)
-    expect(formRes.headers.get('location')).toBe(
-      'https://www.jvs.org.uk/contact?error=verification-failed',
-    )
-  })
-
-  it('returns success with fallback logging when Mailgun returns failure', async () => {
-    sendEmailMock.mockResolvedValue({ success: false, error: 'HTTP 502' })
-
-    const response = await POST(jsonRequest(validPayload))
-    const data = await response.json()
-
-    expect(response.status).toBe(200)
-    expect(data.message).toBe('Message sent successfully')
-  })
-
-  it('returns 500 when email sending throws unexpectedly', async () => {
-    sendEmailMock.mockRejectedValue(new Error('Network error'))
-
-    const response = await POST(jsonRequest(validPayload))
-    const data = await response.json()
-
-    expect(response.status).toBe(500)
-    expect(data.error).toBe('Internal server error')
-  })
-
-  it('returns 500 for unsupported content types', async () => {
-    const request = new NextRequest('https://www.jvs.org.uk/api/contact', {
-      method: 'POST',
-      headers: { 'content-type': 'text/plain' },
-      body: 'raw body',
-    })
-
-    const response = await POST(request)
-    expect(response.status).toBe(500)
-    expect((await response.json()).error).toBe('Internal server error')
-    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(badType.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 })

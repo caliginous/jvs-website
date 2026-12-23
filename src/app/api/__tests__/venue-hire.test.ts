@@ -4,15 +4,25 @@
 import { NextRequest } from 'next/server'
 import { POST } from '../venue-hire/route'
 
-jest.mock('@/lib/email', () => ({
-  sendEmailViaMailgun: jest.fn(),
-}))
+const PII_MARKERS = ['SYNTH-VH-NAME', 'SYNTH-VH-ORG', 'SYNTH-VH-PHONE', 'synth-vh@example.com', 'SYNTH-VH-MSG']
 
-import { sendEmailViaMailgun } from '@/lib/email'
-
-const sendEmailMock = sendEmailViaMailgun as jest.MockedFunction<typeof sendEmailViaMailgun>
-const originalFetch = global.fetch
-const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+function captureLogs() {
+  const lines: string[] = []
+  const origLog = console.log
+  const origInfo = console.info
+  const origErr = console.error
+  const push = (...args: unknown[]) =>
+    lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+  console.log = push
+  console.info = push
+  console.error = push
+  return () => {
+    console.log = origLog
+    console.info = origInfo
+    console.error = origErr
+    return lines.join('\n')
+  }
+}
 
 const routeContext = { params: {} }
 
@@ -25,130 +35,130 @@ function jsonRequest(body: unknown) {
 }
 
 const validPayload = {
-  name: 'Test User',
-  organization: 'Test Organization',
-  mobile: '07700900123',
-  email: 'test@example.com',
+  name: 'SYNTH-VH-NAME',
+  organization: 'SYNTH-VH-ORG',
+  mobile: 'SYNTH-VH-PHONE',
+  email: 'synth-vh@example.com',
   spaces: 'Main Hall',
   dates: '2027-03-15',
   times: '19:00-22:00',
-  message: 'Community dinner for 50 guests',
+  message: 'SYNTH-VH-MSG',
   turnstileToken: 'valid-turnstile-token',
 }
 
 describe('Venue Hire API Route', () => {
+  const originalFetch = global.fetch
+  const origTurnstile = process.env.TURNSTILE_SECRET_KEY
+  const origMailgun = process.env.MAILGUN_API_KEY
   const fetchMock = jest.fn()
+
+  const mailgunCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('mailgun'))
+  const turnstileCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('turnstile'))
 
   beforeEach(() => {
     jest.clearAllMocks()
     global.fetch = fetchMock
     process.env.TURNSTILE_SECRET_KEY = 'test-turnstile-secret'
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ success: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    )
-    sendEmailMock.mockResolvedValue({ success: true, message: 'Email sent successfully' })
+    process.env.MAILGUN_API_KEY = 'test-mailgun-key'
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('turnstile')) return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      if (url.includes('mailgun')) return Promise.resolve(new Response(JSON.stringify({ id: 'vh-1' }), { status: 200 }))
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
   })
 
   afterAll(() => {
     global.fetch = originalFetch
-    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
-    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
+    if (origTurnstile === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = origTurnstile
+    if (origMailgun === undefined) delete process.env.MAILGUN_API_KEY
+    else process.env.MAILGUN_API_KEY = origMailgun
   })
 
-  it('verifies Turnstile and submits a valid venue hire quote request', async () => {
+  it('verifies Turnstile and returns 200 only after Mailgun accepts a venue hire request', async () => {
+    const stop = captureLogs()
     const response = await POST(jsonRequest(validPayload), routeContext)
+    const logs = stop()
     const data = await response.json()
 
     expect(response.status).toBe(200)
-    expect(data.message).toBe('Quote request submitted successfully')
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({
-          secret: 'test-turnstile-secret',
-          response: 'valid-turnstile-token',
-        }),
-      }),
-    )
-    expect(sendEmailMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        from: 'Test User',
-        fromEmail: 'test@example.com',
-        subject: 'New Venue Hire Quote Request',
-      }),
-      undefined,
-    )
+    expect(data).toMatchObject({ ok: true, outcome: 'accepted', message: 'Quote request submitted successfully' })
+    expect(turnstileCalls()).toHaveLength(1)
+    expect(mailgunCalls()).toHaveLength(1)
+    for (const marker of PII_MARKERS) expect(logs).not.toContain(marker)
   })
 
-  it('rejects missing required fields before calling Turnstile or email', async () => {
-    const response = await POST(
-      jsonRequest({ name: 'Test User', email: 'test@example.com' }),
-      routeContext,
-    )
-    const data = await response.json()
+  it('rejects missing required fields and missing Turnstile token before calling providers', async () => {
+    const missing = await POST(jsonRequest({ name: 'Test User', email: 'test@example.com' }), routeContext)
+    expect(missing.status).toBe(400)
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
 
-    expect(response.status).toBe(400)
-    expect(data.error).toBe('Missing required fields')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(sendEmailMock).not.toHaveBeenCalled()
-  })
-
-  it('requires a Turnstile token', async () => {
     const { turnstileToken: _omit, ...withoutToken } = validPayload
     void _omit
-
-    const response = await POST(jsonRequest(withoutToken), routeContext)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.error).toMatch(/security verification/i)
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(sendEmailMock).not.toHaveBeenCalled()
+    const noTok = await POST(jsonRequest(withoutToken), routeContext)
+    expect(noTok.status).toBe(400)
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 
-  it('rejects failed Turnstile verification without sending email', async () => {
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ success: false }), { status: 200 }),
-    )
-
+  it('fails closed with 500 without calling Cloudflare or Mailgun when TURNSTILE_SECRET_KEY is missing', async () => {
+    delete process.env.TURNSTILE_SECRET_KEY
     const response = await POST(jsonRequest(validPayload), routeContext)
-    const data = await response.json()
-
-    expect(response.status).toBe(400)
-    expect(data.error).toMatch(/verification failed/i)
-    expect(sendEmailMock).not.toHaveBeenCalled()
-  })
-
-  it('returns 200 with fallback logging when email delivery returns failure', async () => {
-    sendEmailMock.mockResolvedValue({ success: false, error: 'HTTP 502' })
-
-    const response = await POST(jsonRequest(validPayload), routeContext)
-    const data = await response.json()
-
-    expect(response.status).toBe(200)
-    expect(data.message).toBe('Quote request submitted successfully')
-  })
-
-  it('returns 500 when email sending throws unexpectedly', async () => {
-    sendEmailMock.mockRejectedValue(new Error('Network error'))
-
-    const response = await POST(jsonRequest(validPayload), routeContext)
-    const data = await response.json()
-
     expect(response.status).toBe(500)
-    expect(data.error).toBe('Internal server error')
+    expect(turnstileCalls()).toHaveLength(0)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 
-  it('returns 500 for malformed JSON bodies', async () => {
+  it('rejects failed Turnstile verification without calling Mailgun', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ success: false }), { status: 200 })))
+    const response = await POST(jsonRequest(validPayload), routeContext)
+    expect(response.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
+  })
+
+  it('returns 503 when Mailgun is unconfigured and 502 on Mailgun rejection with zero PII', async () => {
+    delete process.env.MAILGUN_API_KEY
+    const stop1 = captureLogs()
+    const unconf = await POST(jsonRequest(validPayload), routeContext)
+    const logs1 = stop1()
+    expect(unconf.status).toBe(503)
+    expect(mailgunCalls()).toHaveLength(0)
+    for (const marker of PII_MARKERS) expect(logs1).not.toContain(marker)
+
+    process.env.MAILGUN_API_KEY = 'test-mailgun-key'
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('Rejected SYNTH-VH-MSG', { status: 400 }))
+    })
+    const stop2 = captureLogs()
+    const rej = await POST(jsonRequest(validPayload), routeContext)
+    const logs2 = stop2()
+    expect(rej.status).toBe(502)
+    expect((await rej.json()).outcome).toBe('rejected')
+    expect(mailgunCalls()).toHaveLength(1)
+    for (const marker of PII_MARKERS) expect(logs2).not.toContain(marker)
+  })
+
+  it('returns 503 on Mailgun timeout or network failure with zero retries', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes('turnstile')) {
+        return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      }
+      return Promise.reject(Object.assign(new Error('timeout'), { name: 'AbortError' }))
+    })
+    const res = await POST(jsonRequest(validPayload), routeContext)
+    expect(res.status).toBe(503)
+    expect((await res.json()).outcome).toBe('timeout')
+    expect(mailgunCalls()).toHaveLength(1)
+  })
+
+  it('returns 400 for malformed JSON bodies', async () => {
     const response = await POST(jsonRequest('{not-valid-json'), routeContext)
-    const data = await response.json()
-
-    expect(response.status).toBe(500)
-    expect(data.error).toBe('Internal server error')
-    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(response.status).toBe(400)
+    expect(mailgunCalls()).toHaveLength(0)
   })
 })

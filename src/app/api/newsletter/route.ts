@@ -1,139 +1,303 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server'
 import {
   EVENTS_AUDIENCE_ID,
+  isMailchimpConfigured,
+  MailchimpSubscriptionResult,
   NEWSLETTER_AUDIENCE_ID,
   subscribeToMailchimpList,
-} from '@/lib/mailchimp';
+} from '@/lib/mailchimp'
+import {
+  formatPartialNewsletterMessage,
+  NEWSLETTER_ACCEPTED_MESSAGE,
+  NEWSLETTER_FAILURE_MESSAGE,
+  NEWSLETTER_UNCERTAIN_MESSAGE,
+  NewsletterApiResponse,
+  NewsletterAudienceKey,
+} from '@/lib/newsletterOutcome'
+import { createRequestId, logOperationalEvent } from '@/lib/safeLog'
+import { verifyTurnstile } from '@/lib/turnstile'
 
-export const runtime = 'edge';
+export const runtime = 'edge'
+
+const ROUTE = '/api/newsletter'
+const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/
+
+function isValidEmail(value: string): boolean {
+  if (!value || value.length > 254 || /[\r\n]/.test(value)) return false
+  return EMAIL_RE.test(value)
+}
+
+function respond(payload: NewsletterApiResponse, status: number) {
+  return NextResponse.json(payload, { status })
+}
 
 export async function POST(request: NextRequest) {
+  const requestId = createRequestId()
+
   try {
-    const body = await request.json();
-    const { email, turnstileToken, subscribeNewsletter = true, subscribeEvents = true } = body;
-
-    // Validate email
-    if (!email || !email.includes('@')) {
-      return NextResponse.json(
-        { error: 'Valid email address is required' },
-        { status: 400 }
-      );
+    let parsed: unknown
+    try {
+      parsed = await request.json()
+    } catch {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'parse_request',
+        outcome: 'invalid_input',
+        requestId,
+      })
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Invalid request body',
+        },
+        400,
+      )
     }
 
-    // Validate at least one subscription option is selected
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Invalid request body',
+        },
+        400,
+      )
+    }
+
+    const body = parsed as Record<string, unknown>
+    const email = typeof body.email === 'string' ? body.email.trim() : ''
+    const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken.trim() : ''
+
+    if (!isValidEmail(email)) {
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Valid email address is required',
+        },
+        400,
+      )
+    }
+
+    // Validate audience flags strictly as booleans. Never treat strings like "false" as consent.
+    const hasNewsletterFlag = Object.prototype.hasOwnProperty.call(body, 'subscribeNewsletter')
+    const hasEventsFlag = Object.prototype.hasOwnProperty.call(body, 'subscribeEvents')
+    if (
+      (hasNewsletterFlag && typeof body.subscribeNewsletter !== 'boolean') ||
+      (hasEventsFlag && typeof body.subscribeEvents !== 'boolean')
+    ) {
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Invalid subscription selection',
+        },
+        400,
+      )
+    }
+
+    const subscribeNewsletter = body.subscribeNewsletter === true
+    const subscribeEvents = body.subscribeEvents === true
+
     if (!subscribeNewsletter && !subscribeEvents) {
-      return NextResponse.json(
-        { error: 'Please select at least one subscription option' },
-        { status: 400 }
-      );
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Please select at least one subscription option',
+        },
+        400,
+      )
     }
 
-    // Validate Turnstile token
     if (!turnstileToken) {
-      return NextResponse.json(
-        { error: 'Please complete the security verification' },
-        { status: 400 }
-      );
+      return respond(
+        {
+          outcome: 'invalid_input',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Please complete the security verification',
+        },
+        400,
+      )
     }
 
-    // Verify Turnstile token with Cloudflare
-    const turnstileResponse = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        secret: process.env.TURNSTILE_SECRET_KEY,
-        response: turnstileToken,
-      }),
-    });
-
-    const turnstileResult = await turnstileResponse.json();
-
-    if (!turnstileResult.success) {
-      console.error('Turnstile verification failed:', turnstileResult);
-      return NextResponse.json(
-        { error: 'Security verification failed. Please try again.' },
-        { status: 400 }
-      );
-    }
-
-    // Track results for each list
-    const results: { list: string; success: boolean; alreadySubscribed: boolean }[] = [];
-
-    // Subscribe to Newsletter list if selected
-    if (subscribeNewsletter) {
-      console.log('Subscribing to Newsletter:', { email, listId: NEWSLETTER_AUDIENCE_ID });
-      const newsletterResult = await subscribeToMailchimpList({
-        email,
-        listId: NEWSLETTER_AUDIENCE_ID,
-        listName: 'Newsletter',
-        source: 'Website Footer',
-        tags: ['website', 'footer-signup'],
-      });
-      results.push({ list: 'Newsletter', ...newsletterResult });
-    }
-
-    // Subscribe to Events list if selected
-    if (subscribeEvents) {
-      console.log('Subscribing to Events:', { email, listId: EVENTS_AUDIENCE_ID });
-      const eventsResult = await subscribeToMailchimpList({
-        email,
-        listId: EVENTS_AUDIENCE_ID,
-        listName: 'Events',
-        source: 'Website Footer',
-        tags: ['website', 'footer-signup'],
-      });
-      results.push({ list: 'Event Updates', ...eventsResult });
-    }
-
-    // Determine response message
-    const allSuccessful = results.every(r => r.success);
-    const allAlreadySubscribed = results.every(r => r.alreadySubscribed);
-    const someAlreadySubscribed = results.some(r => r.alreadySubscribed);
-
-    if (allAlreadySubscribed) {
-      return NextResponse.json(
-        { message: 'You are already subscribed to our mailing lists!' },
-        { status: 200 }
-      );
-    } else if (allSuccessful) {
-      const lists = results.map(r => r.list).join(' and ');
-      if (someAlreadySubscribed) {
-        return NextResponse.json(
-          { message: `Please check your email to confirm your subscription.` },
-          { status: 200 }
-        );
+    const turnstileVerdict = await verifyTurnstile(turnstileToken)
+    if (turnstileVerdict !== 'ok') {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'turnstile_verify',
+        outcome: turnstileVerdict,
+        requestId,
+      })
+      if (turnstileVerdict === 'misconfigured') {
+        return respond(
+          {
+            outcome: 'misconfigured',
+            acceptedAudiences: [],
+            failedAudiences: [],
+            error: 'Server misconfigured',
+          },
+          500,
+        )
       }
-      return NextResponse.json(
-        { message: `Please check your email to confirm your subscription to ${lists}.` },
-        { status: 200 }
-      );
-    } else {
-      // Some subscriptions failed
-      console.error('Some subscriptions failed:', results);
-      
-      // Fallback: Log for manual processing
-      console.log('NEWSLETTER SUBSCRIPTION (partial failure):', {
-        email,
-        subscribeNewsletter,
-        subscribeEvents,
-        results,
-        timestamp: new Date().toISOString(),
-        source: 'website_footer'
-      });
-      
-      return NextResponse.json(
-        { message: 'Subscription request received' },
-        { status: 200 }
-      );
+      if (turnstileVerdict === 'unavailable') {
+        return respond(
+          {
+            outcome: 'unavailable',
+            acceptedAudiences: [],
+            failedAudiences: [],
+            uncertain: true,
+            error: 'Security verification is temporarily unavailable. Please try again.',
+          },
+          503,
+        )
+      }
+      return respond(
+        {
+          outcome: 'rejected',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: 'Security verification failed. Please try again.',
+        },
+        400,
+      )
     }
 
-  } catch (error) {
-    console.error('Newsletter subscription error:', error);
-    return NextResponse.json(
-      { error: 'Subscription failed. Please try again later.' },
-      { status: 500 }
-    );
+    // Fail closed with 503 before issuing any Mailchimp request when unconfigured.
+    if (!isMailchimpConfigured()) {
+      logOperationalEvent({
+        route: ROUTE,
+        operation: 'mailchimp_config',
+        outcome: 'misconfigured',
+        requestId,
+      })
+      return respond(
+        {
+          outcome: 'misconfigured',
+          acceptedAudiences: [],
+          failedAudiences: [],
+          error: NEWSLETTER_FAILURE_MESSAGE,
+        },
+        503,
+      )
+    }
+
+    const tasks: Array<{
+      key: NewsletterAudienceKey
+      promise: Promise<MailchimpSubscriptionResult>
+    }> = []
+
+    if (subscribeNewsletter) {
+      tasks.push({
+        key: 'newsletter',
+        promise: subscribeToMailchimpList({
+          email,
+          listId: NEWSLETTER_AUDIENCE_ID,
+          listName: 'Newsletter',
+          source: 'Website Footer',
+          tags: ['website', 'footer-signup'],
+          route: ROUTE,
+          requestId,
+        }),
+      })
+    }
+
+    if (subscribeEvents) {
+      tasks.push({
+        key: 'events',
+        promise: subscribeToMailchimpList({
+          email,
+          listId: EVENTS_AUDIENCE_ID,
+          listName: 'Events',
+          source: 'Website Footer',
+          tags: ['website', 'footer-signup'],
+          route: ROUTE,
+          requestId,
+        }),
+      })
+    }
+
+    const settled = await Promise.all(
+      tasks.map(async (task) => ({ key: task.key, result: await task.promise })),
+    )
+
+    const acceptedAudiences: NewsletterAudienceKey[] = []
+    const failedAudiences: NewsletterAudienceKey[] = []
+    let hasTimeout = false
+    let hasUnavailable = false
+
+    for (const entry of settled) {
+      if (entry.result.success) {
+        acceptedAudiences.push(entry.key)
+      } else {
+        failedAudiences.push(entry.key)
+        if (entry.result.outcome === 'timeout') hasTimeout = true
+        if (entry.result.outcome === 'unavailable') hasUnavailable = true
+      }
+    }
+
+    if (failedAudiences.length === 0) {
+      return respond(
+        {
+          outcome: 'accepted',
+          acceptedAudiences,
+          failedAudiences: [],
+          message: NEWSLETTER_ACCEPTED_MESSAGE,
+        },
+        200,
+      )
+    }
+
+    const uncertain = hasTimeout || hasUnavailable
+
+    if (acceptedAudiences.length > 0) {
+      return respond(
+        {
+          outcome: 'partial',
+          acceptedAudiences,
+          failedAudiences,
+          uncertain,
+          message: formatPartialNewsletterMessage(failedAudiences),
+        },
+        207,
+      )
+    }
+
+    const overallOutcome = hasTimeout ? 'timeout' : hasUnavailable ? 'unavailable' : 'rejected'
+    const status = uncertain ? 503 : 502
+    return respond(
+      {
+        outcome: overallOutcome,
+        acceptedAudiences: [],
+        failedAudiences,
+        uncertain,
+        error: uncertain ? NEWSLETTER_UNCERTAIN_MESSAGE : NEWSLETTER_FAILURE_MESSAGE,
+      },
+      status,
+    )
+  } catch {
+    logOperationalEvent({
+      route: ROUTE,
+      operation: 'handler',
+      outcome: 'internal_error',
+      requestId,
+    })
+    return respond(
+      {
+        outcome: 'unavailable',
+        acceptedAudiences: [],
+        failedAudiences: [],
+        error: NEWSLETTER_FAILURE_MESSAGE,
+      },
+      500,
+    )
   }
 }
