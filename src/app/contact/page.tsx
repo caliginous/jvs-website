@@ -7,6 +7,9 @@ import Footer from '@/components/Footer';
 import { useEmailSettings } from '@/hooks/useEmailSettings';
 import { Turnstile } from '@marsidev/react-turnstile';
 
+const DEFAULT_DELIVERY_ERROR =
+  "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.";
+
 function ContactPageContent() {
   const searchParams = useSearchParams();
   const [formData, setFormData] = useState({
@@ -20,11 +23,20 @@ function ContactPageContent() {
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
   const { infoEmail, loading: emailLoading } = useEmailSettings();
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   useEffect(() => {
     if (searchParams?.get('success') === 'true') {
       setSubmitStatus('success');
+      setErrorMessage('');
     } else if (searchParams?.get('error')) {
       setSubmitStatus('error');
       const errorType = searchParams.get('error');
@@ -34,8 +46,10 @@ function ContactPageContent() {
         setErrorMessage('Please complete the security verification and try again.');
       } else if (errorType === 'verification-failed') {
         setErrorMessage('Security verification failed. Please try again.');
+      } else if (errorType === 'delivery-failed') {
+        setErrorMessage(DEFAULT_DELIVERY_ERROR);
       } else {
-        setErrorMessage('Sorry, there was an error sending your message. Please try again.');
+        setErrorMessage(DEFAULT_DELIVERY_ERROR);
       }
     }
   }, [searchParams]);
@@ -58,14 +72,23 @@ function ContactPageContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!turnstileToken) {
-      alert('Please complete the security verification');
+
+    if (submittingRef.current) {
       return;
     }
 
+    if (!turnstileToken) {
+      setSubmitStatus('error');
+      setErrorMessage('Please complete the security verification and try again.');
+      return;
+    }
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setErrorMessage('');
+
+    const submittedSubject = formData.subject;
 
     try {
       const response = await fetch('/api/contact', {
@@ -79,39 +102,42 @@ function ContactPageContent() {
         }),
       });
 
-      if (response.ok) {
+      const data = await response.json().catch(() => null);
+
+      if (response.status === 200 && data && (data.outcome === 'accepted' || data.ok === true)) {
         setSubmitStatus('success');
-        
-        // Track successful contact form submission
+
+        // Track successful contact form submission only after server confirms acceptance.
         if (typeof window !== 'undefined') {
           import('@/lib/analytics').then(({ trackContactFormSubmit }) => {
             trackContactFormSubmit({
               formType: 'general_contact',
               userType: 'new',
-              inquiryType: formData.subject
+              inquiryType: submittedSubject
             });
-          }).catch(console.warn);
+          }).catch(() => undefined);
         }
-        
+
         setFormData({
           name: '',
           email: '',
           subject: '',
           message: ''
         });
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
       } else {
-        const errorData = await response.json();
-        console.error('Form submission error:', errorData);
         setSubmitStatus('error');
+        setErrorMessage(
+          data && typeof data.error === 'string' && data.error.trim()
+            ? data.error
+            : DEFAULT_DELIVERY_ERROR
+        );
       }
-    } catch (error) {
+    } catch {
       setSubmitStatus('error');
+      setErrorMessage(DEFAULT_DELIVERY_ERROR);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -232,14 +258,22 @@ function ContactPageContent() {
               <h2 className="text-2xl font-bold text-gray-900 mb-6">Send us a Message</h2>
               
               {submitStatus === 'success' && (
-                <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6"
+                >
                   Thank you for your message! We&apos;ll get back to you soon.
                 </div>
               )}
 
               {submitStatus === 'error' && (
-                <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6">
-                  {errorMessage || 'Sorry, there was an error sending your message. Please try again or contact us directly.'}
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6"
+                >
+                  {errorMessage || DEFAULT_DELIVERY_ERROR}
                 </div>
               )}
               
@@ -318,6 +352,7 @@ function ContactPageContent() {
                     siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
                     onSuccess={handleTurnstileSuccess}
                     onError={handleTurnstileError}
+                    onExpire={handleTurnstileError}
                     options={{
                       theme: 'light',
                       size: 'normal'

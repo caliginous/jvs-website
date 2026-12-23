@@ -4,15 +4,31 @@ import { useState, useRef } from 'react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
+import {
+  NEWSLETTER_ACCEPTED_MESSAGE,
+  NEWSLETTER_FAILURE_MESSAGE,
+  NEWSLETTER_UNCERTAIN_MESSAGE,
+  formatPartialNewsletterMessage,
+  parseNewsletterApiResponse,
+} from '@/lib/newsletterOutcome';
 
 export default function SubscribePage() {
   const [email, setEmail] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error' | 'already_subscribed'>('idle');
+  const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'partial' | 'error'>('idle');
+  const [statusMessage, setStatusMessage] = useState('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
   const [subscribeNewsletter, setSubscribeNewsletter] = useState(true);
   const [subscribeEvents, setSubscribeEvents] = useState(true);
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   const handleTurnstileSuccess = (token: string) => {
     setTurnstileToken(token);
@@ -24,24 +40,33 @@ export default function SubscribePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
+    if (submittingRef.current) {
+      return;
+    }
+
     if (!email || !email.includes('@')) {
       setSubmitStatus('error');
+      setStatusMessage('Please enter a valid email and select at least one mailing list.');
       return;
     }
 
     if (!turnstileToken) {
       setSubmitStatus('error');
+      setStatusMessage('Please complete the security verification and try again.');
       return;
     }
 
     if (!subscribeNewsletter && !subscribeEvents) {
       setSubmitStatus('error');
+      setStatusMessage('Please enter a valid email and select at least one mailing list.');
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setStatusMessage('');
 
     try {
       const response = await fetch('/api/newsletter', {
@@ -49,35 +74,40 @@ export default function SubscribePage() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ 
-          email, 
+        body: JSON.stringify({
+          email,
           turnstileToken,
           subscribeNewsletter,
           subscribeEvents
         }),
       });
 
-      const data = await response.json();
+      const raw = await response.json().catch(() => null);
+      const parsed = parseNewsletterApiResponse(raw);
 
-      if (response.ok) {
-        if (data.message.includes('already subscribed')) {
-          setSubmitStatus('already_subscribed');
-        } else {
-          setSubmitStatus('success');
-          setEmail('');
-        }
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
+      if (response.status === 200 && parsed?.outcome === 'accepted') {
+        setSubmitStatus('success');
+        setStatusMessage(parsed.message || NEWSLETTER_ACCEPTED_MESSAGE);
+        setEmail('');
+      } else if (parsed?.outcome === 'partial') {
+        setSubmitStatus('partial');
+        setStatusMessage(parsed.message || formatPartialNewsletterMessage(parsed.failedAudiences));
+        // Keep email and only leave unresolved audience(s) selected for safe retry.
+        setSubscribeNewsletter(parsed.failedAudiences.includes('newsletter'));
+        setSubscribeEvents(parsed.failedAudiences.includes('events'));
+      } else if (parsed?.uncertain) {
+        setSubmitStatus('error');
+        setStatusMessage(NEWSLETTER_UNCERTAIN_MESSAGE);
       } else {
         setSubmitStatus('error');
+        setStatusMessage(parsed?.message || NEWSLETTER_FAILURE_MESSAGE);
       }
-    } catch (error) {
-      console.error('Subscription error:', error);
+    } catch {
       setSubmitStatus('error');
+      setStatusMessage(NEWSLETTER_FAILURE_MESSAGE);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -189,30 +219,42 @@ export default function SubscribePage() {
           <h2 className="text-2xl font-bold text-gray-900 mb-6 text-center">Subscribe Now</h2>
           
           {submitStatus === 'success' && (
-            <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6">
+            <div
+              role="status"
+              aria-live="polite"
+              className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6"
+            >
               <div className="flex items-center">
-                <svg className="w-5 h-5 mr-2" fill="currentColor" viewBox="0 0 20 20">
+                <svg className="w-5 h-5 mr-2 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
                   <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                 </svg>
-                Please check your email to confirm your subscription.
+                {statusMessage || NEWSLETTER_ACCEPTED_MESSAGE}
               </div>
             </div>
           )}
 
-          {submitStatus === 'already_subscribed' && (
-            <div className="bg-yellow-100 border border-yellow-400 text-yellow-700 px-4 py-3 rounded mb-6">
+          {submitStatus === 'partial' && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="bg-yellow-100 border border-yellow-400 text-yellow-800 px-4 py-3 rounded mb-6"
+            >
               <div className="flex items-center">
-                <svg className="w-5 h-5 mr-2" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                <svg className="w-5 h-5 mr-2 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                  <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
                 </svg>
-                You&apos;re already subscribed to our mailing lists!
+                {statusMessage}
               </div>
             </div>
           )}
 
           {submitStatus === 'error' && (
-            <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6">
-              Please enter a valid email and select at least one mailing list.
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6"
+            >
+              {statusMessage || NEWSLETTER_FAILURE_MESSAGE}
             </div>
           )}
 
@@ -273,6 +315,7 @@ export default function SubscribePage() {
                 siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
                 onSuccess={handleTurnstileSuccess}
                 onError={handleTurnstileError}
+                onExpire={handleTurnstileError}
                 options={{
                   theme: 'light',
                   size: 'normal'

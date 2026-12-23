@@ -5,6 +5,9 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { Turnstile } from '@marsidev/react-turnstile';
 
+const DEFAULT_DELIVERY_ERROR =
+  "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.";
+
 export default function VenueHirePage() {
   const [formData, setFormData] = useState({
     name: '',
@@ -18,8 +21,17 @@ export default function VenueHirePage() {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const turnstileRef = useRef<any>(null);
+  const submittingRef = useRef(false);
+
+  const resetTurnstile = () => {
+    if (turnstileRef.current && typeof turnstileRef.current.reset === 'function') {
+      turnstileRef.current.reset();
+    }
+    setTurnstileToken('');
+  };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -39,14 +51,23 @@ export default function VenueHirePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!turnstileToken) {
-      alert('Please complete the security verification');
+
+    if (submittingRef.current) {
       return;
     }
 
+    if (!turnstileToken) {
+      setSubmitStatus('error');
+      setErrorMessage('Please complete the security verification and try again.');
+      return;
+    }
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitStatus('idle');
+    setErrorMessage('');
+
+    const submittedSpaces = formData.spaces;
 
     try {
       const response = await fetch('/api/venue-hire', {
@@ -60,20 +81,22 @@ export default function VenueHirePage() {
         }),
       });
 
-      if (response.ok) {
+      const data = await response.json().catch(() => null);
+
+      if (response.status === 200 && data && (data.outcome === 'accepted' || data.ok === true)) {
         setSubmitStatus('success');
-        
-        // Track successful form submission
+
+        // Track successful form submission only after server confirms acceptance.
         if (typeof window !== 'undefined') {
           import('@/lib/analytics').then(({ trackContactFormSubmit }) => {
             trackContactFormSubmit({
               formType: 'venue_hire',
-              userType: 'new', // Could enhance this with detection logic
-              inquiryType: formData.spaces
+              userType: 'new',
+              inquiryType: submittedSpaces
             });
-          }).catch(console.warn);
+          }).catch(() => undefined);
         }
-        
+
         setFormData({
           name: '',
           organization: '',
@@ -84,17 +107,20 @@ export default function VenueHirePage() {
           times: '',
           message: ''
         });
-        // Reset Turnstile
-        if (turnstileRef.current) {
-          turnstileRef.current.reset();
-        }
-        setTurnstileToken('');
       } else {
         setSubmitStatus('error');
+        setErrorMessage(
+          data && typeof data.error === 'string' && data.error.trim()
+            ? data.error
+            : DEFAULT_DELIVERY_ERROR
+        );
       }
-    } catch (error) {
+    } catch {
       setSubmitStatus('error');
+      setErrorMessage(DEFAULT_DELIVERY_ERROR);
     } finally {
+      resetTurnstile();
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -437,14 +463,22 @@ export default function VenueHirePage() {
             </p>
 
             {submitStatus === 'success' && (
-              <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6">
+              <div
+                role="status"
+                aria-live="polite"
+                className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded mb-6"
+              >
                 Thank you for your enquiry! We&apos;ll get back to you within 2 working days.
               </div>
             )}
 
             {submitStatus === 'error' && (
-              <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6">
-                Sorry, there was an error sending your enquiry. Please try again or contact us directly.
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-6"
+              >
+                {errorMessage || DEFAULT_DELIVERY_ERROR}
               </div>
             )}
 
@@ -592,6 +626,7 @@ export default function VenueHirePage() {
                   siteKey="0x4AAAAAAB3p-V-5tOja4wWN"
                   onSuccess={handleTurnstileSuccess}
                   onError={handleTurnstileError}
+                  onExpire={handleTurnstileError}
                   options={{
                     theme: 'light',
                     size: 'normal'

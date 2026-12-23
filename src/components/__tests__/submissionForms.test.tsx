@@ -1,0 +1,453 @@
+import React from 'react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import {
+  NEWSLETTER_ACCEPTED_MESSAGE,
+  NEWSLETTER_UNCERTAIN_MESSAGE,
+} from '@/lib/newsletterOutcome';
+
+const mockTrackContactFormSubmit = jest.fn();
+const mockTurnstileReset = jest.fn();
+let turnstileCallbacks: { onSuccess?: (token: string) => void; onError?: () => void; onExpire?: () => void } = {};
+let turnstileRenderCount = 0;
+
+jest.mock('@/lib/analytics', () => ({
+  trackContactFormSubmit: (...args: unknown[]) => mockTrackContactFormSubmit(...args),
+}));
+
+jest.mock('@/components/Navbar', () => {
+  function MockNavbar() {
+    return <nav />;
+  }
+  return MockNavbar;
+});
+
+jest.mock('@/components/Footer', () => {
+  function MockFooter() {
+    return <footer />;
+  }
+  return MockFooter;
+});
+
+jest.mock('@/hooks/useEmailSettings', () => ({
+  useEmailSettings: () => ({ infoEmail: 'info@jvs.org.uk', loading: false }),
+}));
+
+jest.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+jest.mock('@marsidev/react-turnstile', () => {
+  const ReactActual = jest.requireActual<typeof import('react')>('react');
+  return {
+    Turnstile: ReactActual.forwardRef(function MockTurnstile(
+      props: {
+        onSuccess?: (token: string) => void;
+        onError?: () => void;
+        onExpire?: () => void;
+      },
+      ref: React.Ref<{ reset: () => void }>,
+    ) {
+      turnstileRenderCount += 1;
+      turnstileCallbacks = {
+        onSuccess: props.onSuccess,
+        onError: props.onError,
+        onExpire: props.onExpire,
+      };
+      ReactActual.useImperativeHandle(ref, () => ({
+        reset: () => mockTurnstileReset(),
+      }));
+      return (
+        <button
+          type="button"
+          data-testid={`turnstile-solve-${turnstileRenderCount}`}
+          onClick={() => props.onSuccess?.(`fresh-token-${turnstileRenderCount}`)}
+        >
+          Solve Turnstile
+        </button>
+      );
+    }),
+  };
+});
+
+import ContactPage from '@/app/contact/page';
+import ContactZoePage from '@/app/contactzoe/page';
+import VenueHirePage from '@/app/venue-hire/page';
+import SubscribePage from '@/app/subscribe/page';
+
+// Import Footer without the module mock above using jest.requireActual.
+const RealFooter = jest.requireActual('@/components/Footer').default;
+
+function captureConsole() {
+  const entries: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origErr = console.error;
+  const push = (...args: unknown[]) => {
+    entries.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+  };
+  console.log = push;
+  console.warn = push;
+  console.error = push;
+  return {
+    entries,
+    restore: () => {
+      console.log = origLog;
+      console.warn = origWarn;
+      console.error = origErr;
+    },
+  };
+}
+
+function solveTurnstile(token = 'tok-1') {
+  act(() => {
+    turnstileCallbacks.onSuccess?.(token);
+  });
+}
+
+function mockJsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response;
+}
+
+describe('P0-09 client submission forms', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    turnstileCallbacks = {};
+    turnstileRenderCount = 0;
+    global.fetch = jest.fn();
+  });
+
+  describe('ContactPage', () => {
+    const SYNTH_NAME = 'SYNTH-CONTACT-NAME';
+    const SYNTH_EMAIL = 'synth-contact@example.com';
+    const SYNTH_MSG = 'SYNTH-CONTACT-MESSAGE';
+
+    function fillContactForm() {
+      fireEvent.change(screen.getByLabelText(/name/i), { target: { value: SYNTH_NAME } });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: SYNTH_EMAIL } });
+      fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'general' } });
+      fireEvent.change(screen.getByLabelText(/message/i), { target: { value: SYNTH_MSG } });
+    }
+
+    it('preserves entered data, resets Turnstile, skips analytics, and logs no PII on failure', async () => {
+      const log = captureConsole();
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(502, {
+          ok: false,
+          outcome: 'rejected',
+          error: "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.",
+        }),
+      );
+
+      try {
+        render(<ContactPage />);
+        fillContactForm();
+        solveTurnstile('tok-fail');
+
+        const submitBtn = screen.getByRole('button', { name: /send message/i });
+        expect(submitBtn).toBeEnabled();
+        fireEvent.click(submitBtn);
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(/couldn't confirm that your message was sent/i);
+        expect(screen.getByLabelText(/name/i)).toHaveValue(SYNTH_NAME);
+        expect(screen.getByLabelText(/email/i)).toHaveValue(SYNTH_EMAIL);
+        expect(screen.getByLabelText(/message/i)).toHaveValue(SYNTH_MSG);
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+        expect(submitBtn).toBeDisabled();
+        expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+
+        const joinedLogs = log.entries.join('\n');
+        expect(joinedLogs).not.toContain(SYNTH_NAME);
+        expect(joinedLogs).not.toContain(SYNTH_EMAIL);
+        expect(joinedLogs).not.toContain(SYNTH_MSG);
+      } finally {
+        log.restore();
+      }
+    });
+
+    it('clears form, shows status, resets Turnstile, and fires analytics once on 200 accepted', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(200, { ok: true, outcome: 'accepted', message: 'Message sent successfully' }),
+      );
+
+      render(<ContactPage />);
+      fillContactForm();
+      solveTurnstile('tok-ok');
+
+      fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+
+      const status = await screen.findByRole('status');
+      expect(status).toHaveTextContent(/thank you for your message/i);
+      expect(screen.getByLabelText(/name/i)).toHaveValue('');
+      expect(screen.getByLabelText(/email/i)).toHaveValue('');
+      expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(mockTrackContactFormSubmit).toHaveBeenCalledTimes(1);
+        expect(mockTrackContactFormSubmit).toHaveBeenCalledWith({
+          formType: 'general_contact',
+          userType: 'new',
+          inquiryType: 'general',
+        });
+      });
+    });
+
+    it('prevents duplicate submissions during rapid repeated clicks while request is in flight', async () => {
+      let resolveFetch!: (value: Response) => void;
+      (global.fetch as jest.Mock).mockImplementationOnce(
+        () => new Promise<Response>((resolve) => { resolveFetch = resolve; }),
+      );
+
+      render(<ContactPage />);
+      fillContactForm();
+      solveTurnstile('tok-race');
+
+      const form = screen.getByRole('button', { name: /send message/i }).closest('form')!;
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFetch(mockJsonResponse(200, { ok: true, outcome: 'accepted', message: 'Message sent successfully' }));
+      });
+      await screen.findByRole('status');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('ContactZoePage', () => {
+    it('retains fields, shows zoe@jvs.org.uk alert, resets Turnstile, and logs no PII on failure', async () => {
+      const log = captureConsole();
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(503, {
+          ok: false,
+          outcome: 'unavailable',
+          error: "We couldn't confirm that your message was sent. Please try again or email zoe@jvs.org.uk.",
+        }),
+      );
+
+      try {
+        render(<ContactZoePage />);
+        fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'SYNTH-ZOE-NAME' } });
+        fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'synth-zoe@example.com' } });
+        fireEvent.change(screen.getByLabelText(/subject/i), { target: { value: 'Hello' } });
+        fireEvent.change(screen.getByLabelText(/message/i), { target: { value: 'SYNTH-ZOE-MSG' } });
+        solveTurnstile('tok-zoe');
+
+        const btn = screen.getByRole('button', { name: /send message/i });
+        fireEvent.click(btn);
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(/zoe@jvs\.org\.uk/i);
+        expect(screen.getByLabelText(/name/i)).toHaveValue('SYNTH-ZOE-NAME');
+        expect(screen.getByLabelText(/email/i)).toHaveValue('synth-zoe@example.com');
+        expect(btn).toBeDisabled();
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+
+        const joinedLogs = log.entries.join('\n');
+        expect(joinedLogs).not.toContain('synth-zoe@example.com');
+        expect(joinedLogs).not.toContain('SYNTH-ZOE-MSG');
+      } finally {
+        log.restore();
+      }
+    });
+  });
+
+  describe('VenueHirePage', () => {
+    it('retains fields, skips analytics, and resets Turnstile on failure', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(503, {
+          ok: false,
+          outcome: 'timeout',
+          error: "We couldn't confirm that your message was sent. Please try again or email info@jvs.org.uk.",
+        }),
+      );
+
+      render(<VenueHirePage />);
+      fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'SYNTH-VH-NAME' } });
+      fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'synth-vh@example.com' } });
+      fireEvent.change(screen.getByLabelText(/mobile number/i), { target: { value: '07700900001' } });
+      fireEvent.change(screen.getByLabelText(/which spaces/i), { target: { value: 'The Main Hall' } });
+      fireEvent.change(screen.getByLabelText(/preferred dates/i), { target: { value: '20 May 2027' } });
+      fireEvent.change(screen.getByLabelText(/preferred times/i), { target: { value: '10am-2pm' } });
+      fireEvent.change(screen.getByLabelText(/tell us about your event/i), { target: { value: 'SYNTH-VH-MSG' } });
+      solveTurnstile('tok-vh');
+
+      const btn = screen.getByRole('button', { name: /request quote/i });
+      fireEvent.click(btn);
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/couldn't confirm that your message was sent/i);
+      expect(screen.getByLabelText(/full name/i)).toHaveValue('SYNTH-VH-NAME');
+      expect(screen.getByLabelText(/email address/i)).toHaveValue('synth-vh@example.com');
+      expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+      expect(btn).toBeDisabled();
+      expect(mockTrackContactFormSubmit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('SubscribePage', () => {
+    it('handles partial failure by unchecking accepted list and retrying only unresolved audience', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(
+          mockJsonResponse(207, {
+            outcome: 'partial',
+            acceptedAudiences: ['newsletter'],
+            failedAudiences: ['events'],
+            uncertain: false,
+            message: 'We processed your Newsletter request, but could not confirm your Event Updates request.',
+          }),
+        )
+        .mockResolvedValueOnce(
+          mockJsonResponse(200, {
+            outcome: 'accepted',
+            acceptedAudiences: ['events'],
+            failedAudiences: [],
+            uncertain: false,
+            message: NEWSLETTER_ACCEPTED_MESSAGE,
+          }),
+        );
+
+      render(<SubscribePage />);
+      const emailInput = screen.getByLabelText(/email address/i);
+      const newsletterCb = screen.getByLabelText(/newsletter/i);
+      const eventsCb = screen.getByLabelText(/event updates/i);
+      fireEvent.change(emailInput, { target: { value: 'synth-sub@example.com' } });
+      solveTurnstile('tok-sub-1');
+
+      const btn = screen.getByRole('button', { name: /^subscribe$/i });
+      fireEvent.click(btn);
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/event updates/i);
+      expect(alert.textContent?.toLowerCase()).not.toContain('already subscribed');
+      expect(emailInput).toHaveValue('synth-sub@example.com');
+      expect(newsletterCb).not.toBeChecked();
+      expect(eventsCb).toBeChecked();
+      expect(btn).toBeDisabled();
+      expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+
+      // Fresh verification allows retry of unresolved audience ONLY.
+      solveTurnstile('tok-sub-2');
+      expect(btn).toBeEnabled();
+      fireEvent.click(btn);
+
+      const status = await screen.findByRole('status');
+      expect(status).toHaveTextContent(NEWSLETTER_ACCEPTED_MESSAGE);
+      expect(emailInput).toHaveValue('');
+
+      const retryBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+      expect(retryBody.subscribeNewsletter).toBe(false);
+      expect(retryBody.subscribeEvents).toBe(true);
+      expect(retryBody.turnstileToken).toBe('tok-sub-2');
+    });
+
+    it('shows uncertain message and keeps email on uncertain 503 response', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        mockJsonResponse(503, {
+          outcome: 'unavailable',
+          acceptedAudiences: [],
+          failedAudiences: ['newsletter', 'events'],
+          uncertain: true,
+          message: NEWSLETTER_UNCERTAIN_MESSAGE,
+        }),
+      );
+
+      render(<SubscribePage />);
+      const emailInput = screen.getByLabelText(/email address/i);
+      fireEvent.change(emailInput, { target: { value: 'synth-uncertain@example.com' } });
+      solveTurnstile('tok-unc');
+
+      fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(NEWSLETTER_UNCERTAIN_MESSAGE);
+      expect(emailInput).toHaveValue('synth-uncertain@example.com');
+      expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Footer newsletter form', () => {
+    it('handles partial failure in reverse direction and retries only newsletter audience', async () => {
+      const log = captureConsole();
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(
+          mockJsonResponse(207, {
+            outcome: 'partial',
+            acceptedAudiences: ['events'],
+            failedAudiences: ['newsletter'],
+            uncertain: false,
+            message: 'We processed your Event Updates request, but could not confirm your Newsletter request.',
+          }),
+        )
+        .mockResolvedValueOnce(
+          mockJsonResponse(200, {
+            outcome: 'accepted',
+            acceptedAudiences: ['newsletter'],
+            failedAudiences: [],
+            uncertain: false,
+            message: NEWSLETTER_ACCEPTED_MESSAGE,
+          }),
+        );
+
+      try {
+        render(<RealFooter />);
+        const emailInput = screen.getByPlaceholderText(/enter your email/i);
+        const checkboxes = screen.getAllByRole('checkbox');
+        const newsletterCb = checkboxes[0];
+        const eventsCb = checkboxes[1];
+
+        fireEvent.change(emailInput, { target: { value: 'synth-footer@example.com' } });
+        solveTurnstile('tok-foot-1');
+
+        const btn = screen.getByRole('button', { name: /^subscribe$/i });
+        fireEvent.click(btn);
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(/newsletter/i);
+        expect(alert.textContent?.toLowerCase()).not.toContain('already subscribed');
+        expect(emailInput).toHaveValue('synth-footer@example.com');
+        expect(newsletterCb).toBeChecked();
+        expect(eventsCb).not.toBeChecked();
+        expect(btn).toBeDisabled();
+
+        solveTurnstile('tok-foot-2');
+        fireEvent.click(btn);
+
+        const status = await screen.findByRole('status');
+        expect(status).toHaveTextContent(NEWSLETTER_ACCEPTED_MESSAGE);
+        expect(emailInput).toHaveValue('');
+
+        const retryBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
+        expect(retryBody.subscribeNewsletter).toBe(true);
+        expect(retryBody.subscribeEvents).toBe(false);
+        expect(log.entries.join('\n')).not.toContain('synth-footer@example.com');
+      } finally {
+        log.restore();
+      }
+    });
+
+    it('retains email and logs no PII on total failure', async () => {
+      const log = captureConsole();
+      (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('network boom synth-footer-err@example.com'));
+
+      try {
+        render(<RealFooter />);
+        const emailInput = screen.getByPlaceholderText(/enter your email/i);
+        fireEvent.change(emailInput, { target: { value: 'synth-footer-err@example.com' } });
+        solveTurnstile('tok-foot-err');
+
+        fireEvent.click(screen.getByRole('button', { name: /^subscribe$/i }));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(/couldn't process your subscription/i);
+        expect(emailInput).toHaveValue('synth-footer-err@example.com');
+        expect(mockTurnstileReset).toHaveBeenCalledTimes(1);
+        expect(log.entries.join('\n')).not.toContain('synth-footer-err@example.com');
+      } finally {
+        log.restore();
+      }
+    });
+  });
+});
