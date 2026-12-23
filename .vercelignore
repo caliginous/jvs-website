@@ -58,7 +58,7 @@ test-screenshots/
 /*.md
 /*.pdf
 /*.txt
-JVS-*
+/JVS-*
 
 # Tests, coverage, and Playwright artifacts
 tests/
