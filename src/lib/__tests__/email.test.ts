@@ -7,15 +7,35 @@ const originalFetch = global.fetch
 const originalApiKey = process.env.MAILGUN_API_KEY
 const originalFromAddress = process.env.MAILGUN_FROM_ADDRESS
 
+const PII_MARKERS = ['SYNTH-NAME-42', 'synth-42@example.com', 'SYNTH-MSG-42', 'test-mailgun-key']
+
+function captureLogs() {
+  const lines: string[] = []
+  const origLog = console.log
+  const origInfo = console.info
+  const origErr = console.error
+  const push = (...args: unknown[]) =>
+    lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+  console.log = push
+  console.info = push
+  console.error = push
+  return () => {
+    console.log = origLog
+    console.info = origInfo
+    console.error = origErr
+    return lines.join('\n')
+  }
+}
+
 describe('sendEmailViaMailgun', () => {
   const fetchMock = jest.fn()
 
   const validEmail = {
-    from: 'Test User',
-    fromEmail: 'test@example.com',
+    from: 'SYNTH-NAME-42',
+    fromEmail: 'synth-42@example.com',
     to: 'admin@jvs.org.uk',
-    subject: 'Test Subject',
-    text: 'Test message',
+    subject: 'Test Subject SYNTH-MSG-42',
+    text: 'Test message SYNTH-MSG-42',
   }
 
   beforeEach(() => {
@@ -33,7 +53,7 @@ describe('sendEmailViaMailgun', () => {
     else process.env.MAILGUN_FROM_ADDRESS = originalFromAddress
   })
 
-  it('sends email via the Mailgun EU HTTP endpoint with fixed From and Reply-To', async () => {
+  it('sends email via the Mailgun EU HTTP endpoint with fixed From, Reply-To, and abort signal', async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ id: '<msg-1@jvs.org.uk>', message: 'Queued.' }), {
         status: 200,
@@ -41,30 +61,42 @@ describe('sendEmailViaMailgun', () => {
       }),
     )
 
-    const result = await sendEmailViaMailgun(validEmail)
+    const stop = captureLogs()
+    const result = await sendEmailViaMailgun(validEmail, undefined, {
+      route: '/api/contact',
+      requestId: 'req-123',
+    })
+    const logs = stop()
 
     expect(result).toEqual({
       success: true,
-      message: 'Email sent successfully via EU Mailgun region',
+      outcome: 'accepted',
+      httpStatus: 200,
+      message: 'Email accepted for delivery',
       messageId: '<msg-1@jvs.org.uk>',
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('https://api.eu.mailgun.net/v3/jvs.org.uk/messages')
     expect(init.method).toBe('POST')
+    expect(init.signal).toBeDefined()
     expect(init.headers.Authorization).toBe(`Basic ${btoa('api:test-mailgun-key')}`)
     const sent = init.body as FormData
-    expect(sent.get('from')).toBe('Test User <noreply@jvs.org.uk>')
+    expect(sent.get('from')).toBe('SYNTH-NAME-42 <noreply@jvs.org.uk>')
     expect(sent.get('to')).toBe('admin@jvs.org.uk')
-    expect(sent.get('subject')).toBe('Test Subject')
-    expect(sent.get('text')).toBe('Test message')
-    expect(sent.get('h:Reply-To')).toBe('test@example.com')
+    expect(sent.get('subject')).toBe('Test Subject SYNTH-MSG-42')
+    expect(sent.get('text')).toBe('Test message SYNTH-MSG-42')
+    expect(sent.get('h:Reply-To')).toBe('synth-42@example.com')
+
+    for (const marker of PII_MARKERS) {
+      expect(logs).not.toContain(marker)
+    }
+    expect(logs).toContain('"outcome":"accepted"')
+    expect(logs).toContain('"requestId":"req-123"')
   })
 
   it('strips CR/LF characters from display name and subject headers', async () => {
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ id: 'msg-2' }), { status: 200 }),
-    )
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: 'msg-2' }), { status: 200 }))
 
     await sendEmailViaMailgun({
       ...validEmail,
@@ -80,44 +112,95 @@ describe('sendEmailViaMailgun', () => {
   it('rejects invalid or header-injection email addresses before calling Mailgun', async () => {
     expect(
       await sendEmailViaMailgun({ ...validEmail, fromEmail: 'bad@example.com\r\nBcc: x@y.z' }),
-    ).toEqual({ success: false, error: 'Invalid email address' })
-    expect(
-      await sendEmailViaMailgun({ ...validEmail, to: 'not-an-email' }),
-    ).toEqual({ success: false, error: 'Invalid email address' })
+    ).toMatchObject({ success: false, outcome: 'invalid_input' })
+    expect(await sendEmailViaMailgun({ ...validEmail, to: 'not-an-email' })).toMatchObject({
+      success: false,
+      outcome: 'invalid_input',
+    })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('returns configuration error when MAILGUN_API_KEY is missing', async () => {
+  it('returns misconfigured outcome when MAILGUN_API_KEY is missing without calling Mailgun', async () => {
     delete process.env.MAILGUN_API_KEY
 
+    const stop = captureLogs()
     const result = await sendEmailViaMailgun(validEmail)
+    const logs = stop()
 
     expect(result).toEqual({
       success: false,
-      error: 'Email service not configured - MAILGUN_API_KEY not found',
+      outcome: 'misconfigured',
+      error: 'Email service not configured',
     })
     expect(fetchMock).not.toHaveBeenCalled()
+    for (const marker of PII_MARKERS) {
+      expect(logs).not.toContain(marker)
+    }
   })
 
-  it('reports HTTP status when Mailgun rejects the request', async () => {
-    fetchMock.mockResolvedValue(new Response('Unauthorized', { status: 401 }))
+  it('distinguishes Mailgun rejections (401/400/500) from unavailable responses (502/503/504) without logging body', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized SYNTH-MSG-42', { status: 401 }))
+    const stop1 = captureLogs()
+    const r401 = await sendEmailViaMailgun(validEmail)
+    const logs1 = stop1()
+    expect(r401).toEqual({ success: false, outcome: 'rejected', httpStatus: 401, error: 'HTTP 401' })
+    for (const marker of PII_MARKERS) expect(logs1).not.toContain(marker)
 
-    const result = await sendEmailViaMailgun(validEmail)
-
-    expect(result).toEqual({ success: false, error: 'HTTP 401' })
+    fetchMock.mockResolvedValueOnce(new Response('Bad Gateway SYNTH-MSG-42', { status: 502 }))
+    const stop2 = captureLogs()
+    const r502 = await sendEmailViaMailgun(validEmail)
+    const logs2 = stop2()
+    expect(r502).toEqual({ success: false, outcome: 'unavailable', httpStatus: 502, error: 'HTTP 502' })
+    for (const marker of PII_MARKERS) expect(logs2).not.toContain(marker)
   })
 
-  it('handles network errors and non-Error throws cleanly', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('Network error'))
+  it('treats malformed or id-less 200 responses as unconfirmed (unavailable)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('not-json', { status: 200 }))
     expect(await sendEmailViaMailgun(validEmail)).toEqual({
       success: false,
-      error: 'Network error',
+      outcome: 'unavailable',
+      httpStatus: 200,
+      error: 'Unconfirmed provider response',
     })
 
-    fetchMock.mockRejectedValueOnce('unexpected failure')
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'queued?' }), { status: 200 }))
     expect(await sendEmailViaMailgun(validEmail)).toEqual({
       success: false,
-      error: 'Unknown error occurred',
+      outcome: 'unavailable',
+      httpStatus: 200,
+      error: 'Unconfirmed provider response',
     })
+  })
+
+  it('handles timeout, network errors, and non-Error throws without retries or PII leakage', async () => {
+    const abortErr = Object.assign(new Error('Aborted SYNTH-MSG-42'), { name: 'AbortError' })
+    fetchMock.mockRejectedValueOnce(abortErr)
+    const stopTimeout = captureLogs()
+    expect(await sendEmailViaMailgun(validEmail)).toEqual({
+      success: false,
+      outcome: 'timeout',
+      error: 'Provider request timed out',
+    })
+    for (const marker of PII_MARKERS) expect(stopTimeout()).not.toContain(marker)
+
+    fetchMock.mockRejectedValueOnce(new Error('Network SYNTH-MSG-42'))
+    const stopNet = captureLogs()
+    expect(await sendEmailViaMailgun(validEmail)).toEqual({
+      success: false,
+      outcome: 'unavailable',
+      error: 'Provider unavailable',
+    })
+    for (const marker of PII_MARKERS) expect(stopNet()).not.toContain(marker)
+
+    fetchMock.mockRejectedValueOnce('raw secret test-mailgun-key')
+    const stopRaw = captureLogs()
+    expect(await sendEmailViaMailgun(validEmail)).toEqual({
+      success: false,
+      outcome: 'unavailable',
+      error: 'Provider unavailable',
+    })
+    for (const marker of PII_MARKERS) expect(stopRaw()).not.toContain(marker)
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 })

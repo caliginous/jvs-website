@@ -8,33 +8,56 @@ const CREDENTIAL_ERRORS = new Set([
 ])
 
 const PROVIDER_ERRORS = new Set(['internal-error', 'bad-request'])
+const TURNSTILE_TIMEOUT_MS = 8_000
+const TURNSTILE_MAX_TOKEN_LENGTH = 2048
 
 type SiteverifyBody = {
-  success?: boolean
-  'error-codes'?: string[]
+  success?: unknown
+  'error-codes'?: unknown
 }
 
 export async function verifyTurnstile(token: string): Promise<TurnstileResult> {
-  if (!token) return 'rejected'
-  const secret = process.env.TURNSTILE_SECRET_KEY
+  if (typeof token !== 'string') return 'rejected'
+  const trimmedToken = token.trim()
+  if (!trimmedToken || trimmedToken.length > TURNSTILE_MAX_TOKEN_LENGTH) return 'rejected'
+
+  const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim()
   if (!secret) return 'misconfigured'
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TURNSTILE_TIMEOUT_MS)
+
   try {
     const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, response: token }),
+      body: JSON.stringify({ secret, response: trimmedToken }),
+      signal: controller.signal,
     })
-    let result: SiteverifyBody = {}
+
+    let result: SiteverifyBody | null = null
     try {
-      result = (await response.json()) as SiteverifyBody
+      const parsed = await response.json()
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        result = parsed as SiteverifyBody
+      }
     } catch {
       return 'unavailable'
     }
-    const codes = Array.isArray(result['error-codes']) ? result['error-codes'] : []
+
+    if (!result) return 'unavailable'
+
+    const codes = Array.isArray(result['error-codes'])
+      ? result['error-codes'].filter((code): code is string => typeof code === 'string')
+      : []
+
     if (codes.some((code) => CREDENTIAL_ERRORS.has(code))) return 'misconfigured'
     if (!response.ok || codes.some((code) => PROVIDER_ERRORS.has(code))) return 'unavailable'
+    if (typeof result.success !== 'boolean') return 'unavailable'
     return result.success === true ? 'ok' : 'rejected'
   } catch {
     return 'unavailable'
+  } finally {
+    clearTimeout(timer)
   }
 }

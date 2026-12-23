@@ -11,8 +11,10 @@ describe('verifyTurnstile', () => {
     process.env.TURNSTILE_SECRET_KEY = 'secret'
   })
 
-  it('rejects a missing token without calling Cloudflare', async () => {
+  it('rejects a missing, whitespace-only, or oversized token without calling Cloudflare', async () => {
     await expect(verifyTurnstile('')).resolves.toBe('rejected')
+    await expect(verifyTurnstile('   ')).resolves.toBe('rejected')
+    await expect(verifyTurnstile('x'.repeat(2049))).resolves.toBe('rejected')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -22,7 +24,7 @@ describe('verifyTurnstile', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('posts the token to siteverify and accepts a successful check', async () => {
+  it('posts the token to siteverify with abort signal and accepts a successful check', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({ success: true }),
@@ -32,7 +34,7 @@ describe('verifyTurnstile', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ method: 'POST', signal: expect.anything() }),
     )
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
     expect(body).toEqual({ secret: 'secret', response: 'token' })
@@ -71,6 +73,28 @@ describe('verifyTurnstile', () => {
     await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
   })
 
+  it('treats malformed JSON or missing boolean success field as unavailable', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => {
+        throw new SyntaxError('bad json')
+      },
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({}),
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ['unexpected-array'],
+    })
+    await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+  })
+
   it('treats invalid Turnstile credentials as misconfigured', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
@@ -79,8 +103,11 @@ describe('verifyTurnstile', () => {
     await expect(verifyTurnstile('token')).resolves.toBe('misconfigured')
   })
 
-  it('is unavailable when Cloudflare cannot be reached', async () => {
-    fetchMock.mockRejectedValue(new Error('network'))
+  it('is unavailable when Cloudflare cannot be reached or times out', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('network'))
+    await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
+
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error('abort'), { name: 'AbortError' }))
     await expect(verifyTurnstile('token')).resolves.toBe('unavailable')
   })
 })
