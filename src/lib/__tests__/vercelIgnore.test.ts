@@ -194,9 +194,7 @@ describe('.vercelignore and deployment inventory check', () => {
           encoding: 'utf8',
           stdio: 'pipe',
         }),
-      ).toThrow(
-        /MISSING REQUIRED: public\/images\/history\/jvs-community\.jpg[\s\S]*MISSING REQUIRED: public\/jvs-logo\.png/,
-      )
+      ).toThrow(/MISSING REQUIRED: public\/jvs-logo\.png[\s\S]*MISSING REQUIRED: public\/images\/history\/jvs-community\.jpg/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
