@@ -87,10 +87,13 @@ module.exports = {
         destination: '/recipes/?tag=:path*',
         permanent: true,
       },
-      // Legacy magazine slugs that used "jvs-mag-online-..." -> normalize to current slug
+      // Legacy magazine slugs "jvs-mag-online-..." -> "jvs-mag-...".
+      // A source that ends in "/" never matches while trailingSlash is false,
+      // because Next strips the slash first. path-to-regexp 6.3 also rejects
+      // ":rest*" in this position.
       {
-        source: '/magazine/jvs-mag-online-:rest*/',
-        destination: '/magazine/jvs-mag-:rest*/',
+        source: '/magazine/jvs-mag-online-:rest',
+        destination: '/magazine/jvs-mag-:rest',
         permanent: true,
       },
       {

@@ -13,6 +13,7 @@ function getSanityClient() {
     dataset,
     apiVersion: '2024-01-01',
     useCdn: false,
+    perspective: 'published',
     token: process.env.SANITY_API_TOKEN || undefined,
   });
 }
@@ -26,6 +27,12 @@ export interface SanityRecipe {
   content: any[];
   ingredients: string[];
   instructions: string[];
+  components?: Array<{
+    _key?: string;
+    title?: string;
+    ingredients?: string[];
+    instructions?: string[];
+  }>;
   servings?: number;
   preparationTime?: number;
   cookTime?: number;
@@ -130,6 +137,7 @@ export async function getSanityRecipeBySlug(slug: string): Promise<SanityRecipe 
       content,
       ingredients,
       instructions,
+      components,
       servings,
       preparationTime,
       cookTime,

@@ -33,11 +33,19 @@ const components: PortableTextComponents = {
     normal: ({ children }) => <p className="my-4">{children}</p>,
   },
   marks: {
-    link: ({ children, value }) => (
-      <a href={value?.href} className="text-blue-600 underline" target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    ),
+    link: ({ children, value }) => {
+      const href = typeof value?.href === 'string' ? value.href : ''
+      const inPage = href.startsWith('#')
+      return (
+        <a
+          href={href}
+          className="text-green-700 underline"
+          {...(inPage ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
+        >
+          {children}
+        </a>
+      )
+    },
   },
 };
 

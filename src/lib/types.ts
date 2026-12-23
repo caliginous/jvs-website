@@ -109,6 +109,11 @@ export interface Recipe {
   difficulty?: string;
   categories?: string[];
   tags?: string[];
+  components?: Array<{
+    title: string;
+    ingredients: string[];
+    instructions: string[];
+  }>;
   views?: number;
   jvsTestField?: string;
   source?: 'wordpress' | 'sanity'; // Source of the recipe

@@ -44,14 +44,6 @@ jest.mock('next/navigation', () => ({
   },
 }))
 
-// Mock Apollo Client
-jest.mock('@apollo/client', () => ({
-  ...jest.requireActual('@apollo/client'),
-  useQuery: jest.fn(),
-  useMutation: jest.fn(),
-  gql: jest.fn((query) => query),
-}))
-
 // Mock fetch globally
 global.fetch = jest.fn()
 

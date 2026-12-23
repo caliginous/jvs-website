@@ -34,5 +34,27 @@ const customJestConfig = {
   ],
 }
 
+// sanitize-html 2.18 depends on ESM-only htmlparser2. Next's default
+// transformIgnorePatterns skips node_modules, so Jest must compile those packages.
+const esmPackages = [
+  'geist',
+  'sanitize-html',
+  'htmlparser2',
+  'dom-serializer',
+  'domelementtype',
+  'domhandler',
+  'domutils',
+  'entities',
+  '@marsidev/react-turnstile',
+].join('|')
+
 // createJestConfig is exported this way to ensure that next/jest can load the Next.js config which is async
-module.exports = createJestConfig(customJestConfig) 
+module.exports = async () => {
+  const config = await createJestConfig(customJestConfig)()
+  config.transformIgnorePatterns = [
+    `/node_modules/(?!.pnpm)(?!(${esmPackages})/)`,
+    `/node_modules/.pnpm/(?!(${esmPackages})@)`,
+    '^.+\\.module\\.(css|sass|scss)$',
+  ]
+  return config
+} 
