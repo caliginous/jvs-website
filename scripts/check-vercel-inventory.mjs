@@ -10,11 +10,16 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ignore from 'ignore'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_ROOT = path.resolve(scriptDir, '..')
+const DEFAULT_SOURCE_REF = 'HEAD'
+
+// Non-production source files intentionally excluded from Vercel uploads.
+export const NON_PRODUCTION_SOURCE_PATTERN = /(^|\/)(__tests__|tests)(\/|$)|\.(test|spec)\.[^/]+$/i
 
 // Mirrors Vercel CLI 52.2.1 default ignores in `getVercelIgnore`.
 export const VERCEL_DEFAULT_IGNORES = [
@@ -200,8 +205,118 @@ function walkIncludedFiles(rootDir, ig) {
   return included.sort()
 }
 
+export function isNonProductionSourcePath(relPath) {
+  return relPath.startsWith('src/') && NON_PRODUCTION_SOURCE_PATTERN.test(relPath)
+}
+
+/**
+ * Derive the independent expected production inventory (`src/` excluding tests
+ * and all `public/` assets) from an authoritative Git tree rather than from
+ * the candidate directory being inspected or its `.vercelignore`.
+ */
+export function deriveExpectedProductionPaths({
+  sourceRoot = DEFAULT_ROOT,
+  sourceRef = DEFAULT_SOURCE_REF,
+} = {}) {
+  if (typeof sourceRef !== 'string' || !sourceRef.trim() || sourceRef.startsWith('-')) {
+    throw new Error(`Invalid authoritative git ref: ${String(sourceRef)}`)
+  }
+  const resolvedSourceRoot = path.resolve(sourceRoot)
+  if (!fs.existsSync(resolvedSourceRoot) || !fs.statSync(resolvedSourceRoot).isDirectory()) {
+    throw new Error(`Authoritative source repository does not exist: ${resolvedSourceRoot}`)
+  }
+
+  let rawOutput
+  try {
+    rawOutput = execFileSync(
+      'git',
+      ['-C', resolvedSourceRoot, 'ls-tree', '-r', '--name-only', '-z', sourceRef, '--', 'src', 'public'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+  } catch (err) {
+    const detail = err && typeof err === 'object' && 'stderr' in err ? String(err.stderr).trim() : String(err)
+    throw new Error(
+      `Failed to read authoritative git tree (${resolvedSourceRoot} @ ${sourceRef}): ${detail || 'git ls-tree failed'}`,
+    )
+  }
+
+  const allTracked = rawOutput.split('\0').filter(Boolean)
+  const expectedSrc = []
+  const excludedTestSrc = []
+  const expectedPublic = []
+
+  for (const rel of allTracked) {
+    if (rel.startsWith('src/')) {
+      if (isNonProductionSourcePath(rel)) {
+        excludedTestSrc.push(rel)
+      } else {
+        expectedSrc.push(rel)
+      }
+    } else if (rel.startsWith('public/')) {
+      expectedPublic.push(rel)
+    }
+  }
+
+  if (expectedSrc.length === 0) {
+    throw new Error(
+      `Authoritative git tree (${resolvedSourceRoot} @ ${sourceRef}) yielded zero production src/ files.`,
+    )
+  }
+  if (expectedPublic.length === 0) {
+    throw new Error(
+      `Authoritative git tree (${resolvedSourceRoot} @ ${sourceRef}) yielded zero public/ assets.`,
+    )
+  }
+
+  expectedSrc.sort()
+  excludedTestSrc.sort()
+  expectedPublic.sort()
+
+  return {
+    sourceRoot: resolvedSourceRoot,
+    sourceRef,
+    expectedSrc,
+    excludedTestSrc,
+    expectedPublic,
+    expectedPaths: [...expectedSrc, ...expectedPublic].sort(),
+  }
+}
+
 export function checkVercelInventory(rootDir = DEFAULT_ROOT, options = {}) {
-  const requiredPaths = options.requiredPaths ?? REQUIRED_PATHS
+  const explicitRequiredPaths = options.requiredPaths ?? REQUIRED_PATHS
+  let expectedInventory
+  try {
+    if (Array.isArray(options.expectedPaths)) {
+      const sorted = [...new Set(options.expectedPaths)].sort()
+      expectedInventory = {
+        expectedSrc: sorted.filter((p) => p.startsWith('src/')),
+        excludedTestSrc: [],
+        expectedPublic: sorted.filter((p) => p.startsWith('public/')),
+        expectedPaths: sorted,
+      }
+    } else {
+      expectedInventory = deriveExpectedProductionPaths({
+        sourceRoot: options.sourceRoot ?? DEFAULT_ROOT,
+        sourceRef: options.sourceRef ?? DEFAULT_SOURCE_REF,
+      })
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      includedCount: 0,
+      included: [],
+      violations: [],
+      missingRequired: [],
+      expectedSrcCount: 0,
+      expectedPublicCount: 0,
+      excludedTestSrcCount: 0,
+      explicitRequiredCount: explicitRequiredPaths.length,
+      totalRequiredCount: explicitRequiredPaths.length,
+    }
+  }
+
+  const combinedRequired = [...new Set([...explicitRequiredPaths, ...expectedInventory.expectedPaths])].sort()
   const ignorePath = path.join(rootDir, '.vercelignore')
   if (!fs.existsSync(ignorePath)) {
     return {
@@ -209,7 +324,12 @@ export function checkVercelInventory(rootDir = DEFAULT_ROOT, options = {}) {
       includedCount: 0,
       included: [],
       violations: [{ path: '.vercelignore', reason: 'missing .vercelignore file' }],
-      missingRequired: requiredPaths,
+      missingRequired: combinedRequired,
+      expectedSrcCount: expectedInventory.expectedSrc.length,
+      expectedPublicCount: expectedInventory.expectedPublic.length,
+      excludedTestSrcCount: expectedInventory.excludedTestSrc.length,
+      explicitRequiredCount: explicitRequiredPaths.length,
+      totalRequiredCount: combinedRequired.length,
     }
   }
 
@@ -226,22 +346,69 @@ export function checkVercelInventory(rootDir = DEFAULT_ROOT, options = {}) {
     }
   }
 
-  const missingRequired = requiredPaths.filter((req) => !includedSet.has(req))
+  const missingRequired = combinedRequired.filter((req) => !includedSet.has(req))
   return {
     ok: violations.length === 0 && missingRequired.length === 0,
     includedCount: included.length,
     included,
     violations,
     missingRequired,
+    expectedSrcCount: expectedInventory.expectedSrc.length,
+    expectedPublicCount: expectedInventory.expectedPublic.length,
+    excludedTestSrcCount: expectedInventory.excludedTestSrc.length,
+    explicitRequiredCount: explicitRequiredPaths.length,
+    totalRequiredCount: combinedRequired.length,
   }
+}
+
+function parseCliArgs(argv) {
+  let targetDir = null
+  let sourceRoot = DEFAULT_ROOT
+  let sourceRef = DEFAULT_SOURCE_REF
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--source-repo') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --source-repo')
+      sourceRoot = path.resolve(value)
+    } else if (arg === '--ref') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --ref')
+      if (value.startsWith('-')) throw new Error(`Invalid --ref value: ${value}`)
+      sourceRef = value
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`)
+    } else if (targetDir === null) {
+      targetDir = path.resolve(arg)
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`)
+    }
+  }
+  return { targetDir: targetDir ?? DEFAULT_ROOT, sourceRoot, sourceRef }
 }
 
 const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isCliEntry) {
-  const targetDir = process.argv[2] ? path.resolve(process.argv[2]) : DEFAULT_ROOT
-  const result = checkVercelInventory(targetDir)
+  let args
+  try {
+    args = parseCliArgs(process.argv.slice(2))
+  } catch (err) {
+    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  }
+
+  const result = checkVercelInventory(args.targetDir, {
+    sourceRoot: args.sourceRoot,
+    sourceRef: args.sourceRef,
+  })
+  if (result.error) {
+    console.error(`FAIL: Unable to establish authoritative expected inventory: ${result.error}`)
+    process.exit(1)
+  }
   if (!result.ok) {
-    console.error(`FAIL: Vercel deployment inventory check failed (${result.includedCount} included files scanned).`)
+    console.error(
+      `FAIL: Vercel deployment inventory check failed (${result.includedCount} included files scanned, ${result.violations.length} violations, ${result.missingRequired.length} missing required).`,
+    )
     for (const v of result.violations) {
       console.error(`  PROHIBITED: ${v.path} (${v.reason})`)
     }
@@ -250,5 +417,7 @@ if (isCliEntry) {
     }
     process.exit(1)
   }
-  console.log(`PASS: Vercel deployment inventory clean (${result.includedCount} included files, 0 violations, ${REQUIRED_PATHS.length}/${REQUIRED_PATHS.length} required paths present).`)
+  console.log(
+    `PASS: Vercel deployment inventory clean (${result.includedCount} included files, 0 violations, ${result.expectedSrcCount}/${result.expectedSrcCount} production src files, ${result.expectedPublicCount}/${result.expectedPublicCount} public assets, ${result.explicitRequiredCount}/${result.explicitRequiredCount} explicit required paths present, ${result.excludedTestSrcCount} test src files intentionally excluded).`,
+  )
 }
