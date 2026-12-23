@@ -13,6 +13,7 @@
     "migrate:articles": "node scripts/migrate-wp-articles.js",
     "migrate:recipes": "node scripts/migrate-wp-recipes.js",
     "mirror:images": "node scripts/mirror-images-to-cdn.js",
+    "verify:compiled-env": "node scripts/verify-compiled-env-policy.mjs",
     "test:smoke": "playwright test --reporter=list",
     "test:smoke:init": "playwright install --with-deps",
     "test:e2e": "playwright test -c playwright.e2e.config.ts --reporter=list",

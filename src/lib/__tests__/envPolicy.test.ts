@@ -464,6 +464,17 @@ describe('central environment policy & preview isolation', () => {
       { label: 'missing | missing | hosted', runtimeHosted: '1', expected: 'unknown', restricted: true },
       { label: 'missing | public prod only | hosted', publicEnv: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
       { label: 'missing | public preview | hosted', publicEnv: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'development | missing | hosted', build: 'development', buildHosted: '1', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | blank | hosted', build: 'development', buildHosted: '1', runtime: '   ', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | public prod only | hosted', build: 'development', buildHosted: '1', publicEnv: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | public dev only | hosted', build: 'development', buildHosted: '1', publicEnv: 'development', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | malformed | hosted', build: 'development', buildHosted: '1', runtime: 'staging', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | production | hosted', build: 'development', buildHosted: '1', runtime: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | preview | hosted', build: 'development', buildHosted: '1', runtime: 'preview', runtimeHosted: '1', expected: 'preview', restricted: true },
+      { label: 'development | development | hosted', build: 'development', buildHosted: '1', runtime: 'development', runtimeHosted: '1', expected: 'development', restricted: false },
+      { label: 'development | development + public prod | hosted', build: 'development', buildHosted: '1', runtime: 'development', publicEnv: 'production', runtimeHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'development | missing runtime VERCEL marker | build hosted', build: 'development', buildHosted: '1', expected: 'unknown', restricted: true },
+      { label: 'production | missing runtime VERCEL marker | build hosted', build: 'production', buildHosted: '1', expected: 'unknown', restricted: true },
       { label: 'genuine local | local | not hosted', expected: 'local', restricted: false },
     ]
 
