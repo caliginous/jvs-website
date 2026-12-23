@@ -101,6 +101,10 @@ export function getDeploymentEnvironment(): DeploymentEnvironment {
   }
 
   if (buildTier === 'development') {
+    if (isHosted) {
+      // Hosted development builds require explicit positive server runtime identification.
+      return runtimeServerTier === 'development' ? 'development' : 'unknown'
+    }
     if (runtimeServerTier === 'production') return 'unknown'
     return 'development'
   }
